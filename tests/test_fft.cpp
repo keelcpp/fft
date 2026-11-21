@@ -108,7 +108,7 @@ Array<c64> naive_dft(ArrayRef<c64> x, FftDirection dir,
     Array<c64> out(n);
     if (n == 0) return out;
 
-    const f64 sign = keel::as<f64>(static_cast<i8>(dir));
+    const f64 sign = keel::as<f64>(keel::to_underlying(dir));
     const f64 two_pi_over_n = 2.0 * kPi / keel::as<f64>(n);
     f64 scale = 1.0;
     if (n > 1) {

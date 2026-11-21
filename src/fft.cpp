@@ -18,7 +18,7 @@ void fill_twiddles_f64(MutArrayRef<c64> w, usize n, FftDirection dir) noexcept {
     const usize half = n >> 1;
     if (half == 0) return;
     KEEL_ASSERT(w.size() >= half);
-    const f64 sign = as<f64>(static_cast<i8>(dir));
+    const f64 sign = as<f64>(to_underlying(dir));
     const f64 base = sign * 2.0 * detail::kPi / as<f64>(n);
     for (usize k = 0; k < half; ++k) {
         const f64 angle = base * as<f64>(k);
@@ -30,7 +30,7 @@ void fill_twiddles_f32(MutArrayRef<c32> w, usize n, FftDirection dir) noexcept {
     const usize half = n >> 1;
     if (half == 0) return;
     KEEL_ASSERT(w.size() >= half);
-    const f64 sign = as<f64>(static_cast<i8>(dir));
+    const f64 sign = as<f64>(to_underlying(dir));
     const f64 base = sign * 2.0 * detail::kPi / as<f64>(n);
     for (usize k = 0; k < half; ++k) {
         const f64 angle = base * as<f64>(k);
