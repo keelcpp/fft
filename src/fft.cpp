@@ -18,10 +18,10 @@ void fill_twiddles_f64(MutArrayRef<c64> w, usize n, FftDirection dir) noexcept {
     const usize half = n >> 1;
     if (half == 0) return;
     KEEL_ASSERT(w.size() >= half);
-    const f64 sign = static_cast<f64>(static_cast<i8>(dir));
-    const f64 base = sign * 2.0 * detail::kPi / static_cast<f64>(n);
+    const f64 sign = as<f64>(static_cast<i8>(dir));
+    const f64 base = sign * 2.0 * detail::kPi / as<f64>(n);
     for (usize k = 0; k < half; ++k) {
-        const f64 angle = base * static_cast<f64>(k);
+        const f64 angle = base * as<f64>(k);
         w[k] = c64(std::cos(angle), std::sin(angle));
     }
 }
@@ -30,11 +30,11 @@ void fill_twiddles_f32(MutArrayRef<c32> w, usize n, FftDirection dir) noexcept {
     const usize half = n >> 1;
     if (half == 0) return;
     KEEL_ASSERT(w.size() >= half);
-    const f64 sign = static_cast<f64>(static_cast<i8>(dir));
-    const f64 base = sign * 2.0 * detail::kPi / static_cast<f64>(n);
+    const f64 sign = as<f64>(static_cast<i8>(dir));
+    const f64 base = sign * 2.0 * detail::kPi / as<f64>(n);
     for (usize k = 0; k < half; ++k) {
-        const f64 angle = base * static_cast<f64>(k);
-        w[k] = c32(static_cast<f32>(std::cos(angle)), static_cast<f32>(std::sin(angle)));
+        const f64 angle = base * as<f64>(k);
+        w[k] = c32(as<f32>(std::cos(angle)), as<f32>(std::sin(angle)));
     }
 }
 
@@ -113,9 +113,9 @@ template <typename T>
         case FftNormalization::None:
             return T(1);
         case FftNormalization::Backward:
-            return (dir == FftDirection::Inverse) ? static_cast<T>(1.0 / static_cast<f64>(n)) : T(1);
+            return (dir == FftDirection::Inverse) ? static_cast<T>(1.0 / as<f64>(n)) : T(1);
         case FftNormalization::Ortho:
-            return static_cast<T>(1.0 / std::sqrt(static_cast<f64>(n)));
+            return static_cast<T>(1.0 / std::sqrt(as<f64>(n)));
     }
     return T(1);
 }
@@ -126,11 +126,11 @@ template <typename T>
         case FftNormalization::None:
             return T(2);
         case FftNormalization::Backward:
-            return static_cast<T>(2.0 / static_cast<f64>(n));
+            return static_cast<T>(2.0 / as<f64>(n));
         case FftNormalization::Ortho:
-            return static_cast<T>(2.0 / std::sqrt(static_cast<f64>(n)));
+            return static_cast<T>(2.0 / std::sqrt(as<f64>(n)));
     }
-    return static_cast<T>(2.0 / static_cast<f64>(n));
+    return static_cast<T>(2.0 / as<f64>(n));
 }
 
 template <typename Cplx>
@@ -189,11 +189,11 @@ void init_plan_arrays(usize n, Allocator* alloc, usize& out_conv_m, bool& out_is
     out_half_twiddles = Array<Cplx>(dst_alloc);
 
     out_chirp = Array<Cplx>(n, dst_alloc);
-    const f64 inv_n = 1.0 / static_cast<f64>(n);
-    const u64 two_n = 2ULL * static_cast<u64>(n);
+    const f64 inv_n = 1.0 / as<f64>(n);
+    const u64 two_n = 2ULL * as<u64>(n);
     for (usize k = 0; k < n; ++k) {
-        const u64 mod = (static_cast<u64>(k) * static_cast<u64>(k)) % two_n;
-        const f64 angle = -detail::kPi * static_cast<f64>(mod) * inv_n;
+        const u64 mod = (as<u64>(k) * as<u64>(k)) % two_n;
+        const f64 angle = -detail::kPi * as<f64>(mod) * inv_n;
         out_chirp[k] = Cplx(static_cast<T>(std::cos(angle)), static_cast<T>(std::sin(angle)));
     }
 
@@ -268,7 +268,7 @@ void exec_c2c_core(const PlanView<T, Cplx>& p, Cplx* buf, FftDirection dir, FftN
         }
         fft_kernels::fft_radix2_inplace(work, m, p.w_fwd);
 
-        const T combined_scale = static_cast<T>(static_cast<f64>(scale) / static_cast<f64>(m));
+        const T combined_scale = static_cast<T>(as<f64>(scale) / as<f64>(m));
         const T neg_combined = -combined_scale;
         if (dir == FftDirection::Forward) {
             for (usize k = 0; k < n; ++k) {

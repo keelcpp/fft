@@ -32,17 +32,17 @@ struct Rng {
     u32 next_u32() noexcept {
         const u64 old = state;
         state = old * 6364136223846793005ULL + 1442695040888963407ULL;
-        const u32 xorshifted = static_cast<u32>(((old >> 18u) ^ old) >> 27u);
-        const u32 rot = static_cast<u32>(old >> 59u);
+        const u32 xorshifted = keel::as<u32>(((old >> 18u) ^ old) >> 27u);
+        const u32 rot = keel::as<u32>(old >> 59u);
         return (xorshifted >> rot) | (xorshifted << ((0u - rot) & 31u));
     }
 
     f64 next_f64() noexcept {
         // Uniform in [-1.0, 1.0]
-        return (static_cast<f64>(next_u32()) / 2147483647.5) - 1.0;
+        return (keel::as<f64>(next_u32()) / 2147483647.5) - 1.0;
     }
 
-    f32 next_f32() noexcept { return static_cast<f32>(next_f64()); }
+    f32 next_f32() noexcept { return keel::as<f32>(next_f64()); }
 };
 
 f64 max_abs_diff_c64(ArrayRef<c64> a, ArrayRef<c64> b) noexcept {
@@ -61,8 +61,8 @@ f64 max_abs_diff_c32_vs_c64(ArrayRef<c32> a, ArrayRef<c64> b) noexcept {
     if (a.size() != b.size()) return 1e100;
     f64 m = 0.0;
     for (usize i = 0; i < a.size(); ++i) {
-        const f64 dr = std::fabs(static_cast<f64>(a[i].re) - b[i].re);
-        const f64 di = std::fabs(static_cast<f64>(a[i].im) - b[i].im);
+        const f64 dr = std::fabs(keel::as<f64>(a[i].re) - b[i].re);
+        const f64 di = std::fabs(keel::as<f64>(a[i].im) - b[i].im);
         if (dr > m) m = dr;
         if (di > m) m = di;
     }
@@ -73,8 +73,8 @@ f64 max_abs_diff_c32(ArrayRef<c32> a, ArrayRef<c32> b) noexcept {
     if (a.size() != b.size()) return 1e100;
     f64 m = 0.0;
     for (usize i = 0; i < a.size(); ++i) {
-        const f64 dr = std::fabs(static_cast<f64>(a[i].re) - static_cast<f64>(b[i].re));
-        const f64 di = std::fabs(static_cast<f64>(a[i].im) - static_cast<f64>(b[i].im));
+        const f64 dr = std::fabs(keel::as<f64>(a[i].re) - keel::as<f64>(b[i].re));
+        const f64 di = std::fabs(keel::as<f64>(a[i].im) - keel::as<f64>(b[i].im));
         if (dr > m) m = dr;
         if (di > m) m = di;
     }
@@ -95,7 +95,7 @@ f64 max_abs_diff_f32(ArrayRef<f32> a, ArrayRef<f32> b) noexcept {
     if (a.size() != b.size()) return 1e100;
     f64 m = 0.0;
     for (usize i = 0; i < a.size(); ++i) {
-        const f64 d = std::fabs(static_cast<f64>(a[i]) - static_cast<f64>(b[i]));
+        const f64 d = std::fabs(keel::as<f64>(a[i]) - keel::as<f64>(b[i]));
         if (d > m) m = d;
     }
     return m;
@@ -108,14 +108,14 @@ Array<c64> naive_dft(ArrayRef<c64> x, FftDirection dir,
     Array<c64> out(n);
     if (n == 0) return out;
 
-    const f64 sign = static_cast<f64>(static_cast<i8>(dir));
-    const f64 two_pi_over_n = 2.0 * kPi / static_cast<f64>(n);
+    const f64 sign = keel::as<f64>(static_cast<i8>(dir));
+    const f64 two_pi_over_n = 2.0 * kPi / keel::as<f64>(n);
     f64 scale = 1.0;
     if (n > 1) {
         if (norm == FftNormalization::Backward && dir == FftDirection::Inverse) {
-            scale = 1.0 / static_cast<f64>(n);
+            scale = 1.0 / keel::as<f64>(n);
         } else if (norm == FftNormalization::Ortho) {
-            scale = 1.0 / std::sqrt(static_cast<f64>(n));
+            scale = 1.0 / std::sqrt(keel::as<f64>(n));
         }
     }
 
@@ -123,8 +123,8 @@ Array<c64> naive_dft(ArrayRef<c64> x, FftDirection dir,
         f64 sum_re = 0.0;
         f64 sum_im = 0.0;
         for (usize j = 0; j < n; ++j) {
-            const u64 prod = (static_cast<u64>(k) * static_cast<u64>(j)) % static_cast<u64>(n);
-            const f64 angle = sign * two_pi_over_n * static_cast<f64>(prod);
+            const u64 prod = (keel::as<u64>(k) * keel::as<u64>(j)) % keel::as<u64>(n);
+            const f64 angle = sign * two_pi_over_n * keel::as<f64>(prod);
             const f64 wr = std::cos(angle);
             const f64 wi = std::sin(angle);
             sum_re += x[j].re * wr - x[j].im * wi;
@@ -207,7 +207,7 @@ void test_power_of_two_and_low_level_kernels() {
             const f64 re = rng.next_f64();
             const f64 im = rng.next_f64();
             in64[i] = c64(re, im);
-            in32[i] = c32(static_cast<f32>(re), static_cast<f32>(im));
+            in32[i] = c32(keel::as<f32>(re), keel::as<f32>(im));
         }
 
         // Exact reference computed from both exact f64 input and quantized f32 input
@@ -313,7 +313,7 @@ void test_power_of_two_and_low_level_kernels() {
             const f64 re = rng.next_f64();
             const f64 im = rng.next_f64();
             x64[i] = c64(re, im);
-            x32[i] = c32(static_cast<f32>(re), static_cast<f32>(im));
+            x32[i] = c32(keel::as<f32>(re), keel::as<f32>(im));
         }
 
         Array<c64> a64 = x64.clone();
@@ -345,7 +345,7 @@ void test_bluestein_arbitrary_lengths_and_padding() {
             const f64 re = rng.next_f64();
             const f64 im = rng.next_f64();
             in64[i] = c64(re, im);
-            in32[i] = c32(static_cast<f32>(re), static_cast<f32>(im));
+            in32[i] = c32(keel::as<f32>(re), keel::as<f32>(im));
             in32_as_64[i] = in32[i];
         }
 
@@ -414,9 +414,9 @@ void test_real_fft_and_irfft() {
         for (usize i = 0; i < n; ++i) {
             const f64 v = rng.next_f64();
             r64[i] = v;
-            r32[i] = static_cast<f32>(v);
+            r32[i] = keel::as<f32>(v);
             c_ref_in64[i] = c64(v, 0.0);
-            c_ref_in32[i] = c64(static_cast<f64>(r32[i]), 0.0);
+            c_ref_in32[i] = c64(keel::as<f64>(r32[i]), 0.0);
         }
 
         const Array<c64> ref64 = naive_dft(c_ref_in64, FftDirection::Forward);
@@ -621,9 +621,9 @@ void test_strided_nd_batches() {
         const f64 re = rng.next_f64();
         const f64 im = rng.next_f64();
         tensor64[i] = c64(re, im);
-        tensor32[i] = c32(static_cast<f32>(re), static_cast<f32>(im));
+        tensor32[i] = c32(keel::as<f32>(re), keel::as<f32>(im));
         rtensor64[i] = re;
-        rtensor32[i] = static_cast<f32>(re);
+        rtensor32[i] = keel::as<f32>(re);
     }
 
     // Test both Column-Major and Row-Major across axes 0, 1, 2, with exact, zero-padded (+2 -> 6,8,7 or 8), and truncated (-1) lengths
@@ -737,7 +737,7 @@ void test_std_complex_interop() {
         const double im = rng.next_f64();
         buf64[i] = std::complex<double>(re, im);
         orig64[i] = buf64[i];
-        buf32[i] = std::complex<float>(static_cast<float>(re), static_cast<float>(im));
+        buf32[i] = std::complex<float>(keel::as<float>(re), keel::as<float>(im));
         orig32[i] = buf32[i];
     }
 

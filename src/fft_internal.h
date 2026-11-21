@@ -14,7 +14,7 @@ inline constexpr f64 kPi = 3.141592653589793238462643383279502884;
 
 [[nodiscard]] constexpr usize ilog2_pow2(usize n) noexcept {
     KEEL_ASSERT(is_pow2(n));
-    return static_cast<usize>(countr_zero(static_cast<u64>(n)));
+    return as<usize>(countr_zero(as<u64>(n)));
 }
 
 [[nodiscard]] constexpr bool is_pow4(usize n) noexcept {
@@ -23,7 +23,7 @@ inline constexpr f64 kPi = 3.141592653589793238462643383279502884;
 
 [[nodiscard]] constexpr usize next_pow2(usize n) noexcept {
     if (n <= 1) return 1;
-    return static_cast<usize>(bit_ceil(static_cast<u64>(n)));
+    return as<usize>(bit_ceil(as<u64>(n)));
 }
 
 // Fast RAII scratch allocator backed by `keel::get_scratch()` (64-byte SIMD aligned),
