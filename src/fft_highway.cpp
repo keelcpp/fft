@@ -6,10 +6,10 @@ namespace {
 
 #if defined(__EMSCRIPTEN__)
 // On WASM SIMD128, 128-bit LoadInterleaved2 is cheap, so AoS radix-2 avoids SoA conversion overhead.
-constexpr usize kRadix2SoaThresholdF64 = ~usize{0};
-constexpr usize kRadix4SoaThresholdF64 = ~usize{0};
-constexpr usize kRadix2SoaThresholdF32 = ~usize{0};
-constexpr usize kRadix4SoaThresholdF32 = ~usize{0};
+constexpr usize kRadix2SoaThresholdF64 = Limits<usize>::kMax;
+constexpr usize kRadix4SoaThresholdF64 = Limits<usize>::kMax;
+constexpr usize kRadix2SoaThresholdF32 = Limits<usize>::kMax;
+constexpr usize kRadix4SoaThresholdF32 = Limits<usize>::kMax;
 #else
 constexpr usize kRadix2SoaThresholdF64 = usize{1} << 11; // 2048
 constexpr usize kRadix4SoaThresholdF64 = usize{1} << 14; // 16384

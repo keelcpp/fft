@@ -45,8 +45,8 @@ public:
     template <typename T>
     [[nodiscard]] T* alloc(usize count) noexcept {
         if (count == 0) return nullptr;
-        if (count > (~usize{0}) / sizeof(T)) [[unlikely]] {
-            handle_oom(~usize{0}, 64);
+        if (count > Limits<usize>::kMax / sizeof(T)) [[unlikely]] {
+            handle_oom(Limits<usize>::kMax, 64);
         }
         const usize bytes = count * sizeof(T);
         Arena& a = m_temp.arena();

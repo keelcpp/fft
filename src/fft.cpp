@@ -3,7 +3,7 @@
 #include "fft_portable_impl.h"
 #include "keel/hash_map.h"
 
-#include <cmath>
+#include "keel/math.h"
 #include <cstdlib>
 
 #if defined(_WIN32)
@@ -22,7 +22,7 @@ void fill_twiddles_f64(MutArrayRef<c64> w, usize n, FftDirection dir) noexcept {
     const f64 base = sign * 2.0 * detail::kPi / as<f64>(n);
     for (usize k = 0; k < half; ++k) {
         const f64 angle = base * as<f64>(k);
-        w[k] = c64(std::cos(angle), std::sin(angle));
+        w[k] = c64(keel::cos(angle), keel::sin(angle));
     }
 }
 
@@ -34,7 +34,7 @@ void fill_twiddles_f32(MutArrayRef<c32> w, usize n, FftDirection dir) noexcept {
     const f64 base = sign * 2.0 * detail::kPi / as<f64>(n);
     for (usize k = 0; k < half; ++k) {
         const f64 angle = base * as<f64>(k);
-        w[k] = c32(as<f32>(std::cos(angle)), as<f32>(std::sin(angle)));
+        w[k] = c32(as<f32>(keel::cos(angle)), as<f32>(keel::sin(angle)));
     }
 }
 
@@ -115,7 +115,7 @@ template <typename T>
         case FftNormalization::Backward:
             return (dir == FftDirection::Inverse) ? static_cast<T>(1.0 / as<f64>(n)) : T(1);
         case FftNormalization::Ortho:
-            return static_cast<T>(1.0 / std::sqrt(as<f64>(n)));
+            return static_cast<T>(1.0 / keel::sqrt(as<f64>(n)));
     }
     return T(1);
 }
@@ -128,7 +128,7 @@ template <typename T>
         case FftNormalization::Backward:
             return static_cast<T>(2.0 / as<f64>(n));
         case FftNormalization::Ortho:
-            return static_cast<T>(2.0 / std::sqrt(as<f64>(n)));
+            return static_cast<T>(2.0 / keel::sqrt(as<f64>(n)));
     }
     return static_cast<T>(2.0 / as<f64>(n));
 }
@@ -194,7 +194,7 @@ void init_plan_arrays(usize n, Allocator* alloc, usize& out_conv_m, bool& out_is
     for (usize k = 0; k < n; ++k) {
         const u64 mod = (as<u64>(k) * as<u64>(k)) % two_n;
         const f64 angle = -detail::kPi * as<f64>(mod) * inv_n;
-        out_chirp[k] = Cplx(static_cast<T>(std::cos(angle)), static_cast<T>(std::sin(angle)));
+        out_chirp[k] = Cplx(static_cast<T>(keel::cos(angle)), static_cast<T>(keel::sin(angle)));
     }
 
     out_v_freq = Array<Cplx>(m, Cplx(T(0), T(0)), dst_alloc);
