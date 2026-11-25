@@ -4,11 +4,7 @@
 #include "keel/hash_map.h"
 
 #include "keel/math.h"
-#include <cstdlib>
-
-#if defined(_WIN32)
-#include <malloc.h>
-#endif
+#include <new>
 
 namespace keel::fft {
 
@@ -47,56 +43,29 @@ namespace {
 void* cache_sys_alloc(void*, usize size, usize align) noexcept {
     if (size == 0) return nullptr;
     const usize u_align = (align < kDefaultAlign) ? kDefaultAlign : align;
-#if defined(_WIN32)
-    return _aligned_malloc(size, u_align);
-#else
-    if (u_align <= alignof(std::max_align_t)) {
-        return std::malloc(size);
-    }
-    void* ptr = nullptr;
-    if (posix_memalign(&ptr, u_align, size) != 0) {
-        return nullptr;
-    }
-    return ptr;
-#endif
+    return ::operator new(size, std::align_val_t{u_align}, std::nothrow);
+}
+
+void cache_sys_free(void*, void* ptr, usize, usize align) noexcept {
+    if (!ptr) return;
+    const usize u_align = (align < kDefaultAlign) ? kDefaultAlign : align;
+    ::operator delete(ptr, std::align_val_t{u_align});
 }
 
 void* cache_sys_realloc(void* ctx, void* ptr, usize old_size, usize new_size, usize align) noexcept {
     if (!ptr) return cache_sys_alloc(ctx, new_size, align);
     if (new_size == 0) {
-#if defined(_WIN32)
-        _aligned_free(ptr);
-#else
-        std::free(ptr);
-#endif
+        cache_sys_free(ctx, ptr, old_size, align);
         return nullptr;
-    }
-    const usize u_align = (align < kDefaultAlign) ? kDefaultAlign : align;
-#if defined(_WIN32)
-    (void)old_size;
-    return _aligned_realloc(ptr, new_size, u_align);
-#else
-    if (u_align <= alignof(std::max_align_t)) {
-        return std::realloc(ptr, new_size);
     }
     void* new_ptr = cache_sys_alloc(ctx, new_size, align);
     if (new_ptr) {
         if (old_size > 0) {
             mem_copy(new_ptr, ptr, keel::min(old_size, new_size));
         }
-        std::free(ptr);
+        cache_sys_free(ctx, ptr, old_size, align);
     }
     return new_ptr;
-#endif
-}
-
-void cache_sys_free(void*, void* ptr, usize, usize) noexcept {
-    if (!ptr) return;
-#if defined(_WIN32)
-    _aligned_free(ptr);
-#else
-    std::free(ptr);
-#endif
 }
 
 constinit Allocator g_cache_allocator{

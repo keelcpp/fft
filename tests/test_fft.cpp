@@ -2,24 +2,21 @@
 #include "keel/fft_interop_std.h"
 
 #include "keel/arena.h"
-
-#include <cmath>
-#include <cstdio>
+#include "keel/format.h"
+#include "keel/math.h"
 
 using namespace keel;
 using namespace keel::fft;
 
 namespace {
 
-constexpr f64 kPi = 3.141592653589793238462643383279502884;
-
-int g_tests_passed = 0;
-int g_tests_failed = 0;
+i32 g_tests_passed = 0;
+i32 g_tests_failed = 0;
 
 #define TEST_CHECK(cond)                                                                                               \
     do {                                                                                                               \
         if (!(cond)) {                                                                                                 \
-            std::fprintf(stderr, "FAIL: %s (%s:%d)\n", #cond, __FILE__, __LINE__);                                     \
+            keel::eprintln("FAIL: {} ({}:{})", #cond, __FILE__, __LINE__);                                             \
             ++g_tests_failed;                                                                                          \
         } else {                                                                                                       \
             ++g_tests_passed;                                                                                          \
@@ -49,8 +46,8 @@ f64 max_abs_diff_c64(ArrayRef<c64> a, ArrayRef<c64> b) noexcept {
     if (a.size() != b.size()) return 1e100;
     f64 m = 0.0;
     for (usize i = 0; i < a.size(); ++i) {
-        const f64 dr = std::fabs(a[i].re - b[i].re);
-        const f64 di = std::fabs(a[i].im - b[i].im);
+        const f64 dr = keel::abs(a[i].re - b[i].re);
+        const f64 di = keel::abs(a[i].im - b[i].im);
         if (dr > m) m = dr;
         if (di > m) m = di;
     }
@@ -61,8 +58,8 @@ f64 max_abs_diff_c32_vs_c64(ArrayRef<c32> a, ArrayRef<c64> b) noexcept {
     if (a.size() != b.size()) return 1e100;
     f64 m = 0.0;
     for (usize i = 0; i < a.size(); ++i) {
-        const f64 dr = std::fabs(keel::as<f64>(a[i].re) - b[i].re);
-        const f64 di = std::fabs(keel::as<f64>(a[i].im) - b[i].im);
+        const f64 dr = keel::abs(keel::as<f64>(a[i].re) - b[i].re);
+        const f64 di = keel::abs(keel::as<f64>(a[i].im) - b[i].im);
         if (dr > m) m = dr;
         if (di > m) m = di;
     }
@@ -73,8 +70,8 @@ f64 max_abs_diff_c32(ArrayRef<c32> a, ArrayRef<c32> b) noexcept {
     if (a.size() != b.size()) return 1e100;
     f64 m = 0.0;
     for (usize i = 0; i < a.size(); ++i) {
-        const f64 dr = std::fabs(keel::as<f64>(a[i].re) - keel::as<f64>(b[i].re));
-        const f64 di = std::fabs(keel::as<f64>(a[i].im) - keel::as<f64>(b[i].im));
+        const f64 dr = keel::abs(keel::as<f64>(a[i].re) - keel::as<f64>(b[i].re));
+        const f64 di = keel::abs(keel::as<f64>(a[i].im) - keel::as<f64>(b[i].im));
         if (dr > m) m = dr;
         if (di > m) m = di;
     }
@@ -85,7 +82,7 @@ f64 max_abs_diff_f64(ArrayRef<f64> a, ArrayRef<f64> b) noexcept {
     if (a.size() != b.size()) return 1e100;
     f64 m = 0.0;
     for (usize i = 0; i < a.size(); ++i) {
-        const f64 d = std::fabs(a[i] - b[i]);
+        const f64 d = keel::abs(a[i] - b[i]);
         if (d > m) m = d;
     }
     return m;
@@ -95,7 +92,7 @@ f64 max_abs_diff_f32(ArrayRef<f32> a, ArrayRef<f32> b) noexcept {
     if (a.size() != b.size()) return 1e100;
     f64 m = 0.0;
     for (usize i = 0; i < a.size(); ++i) {
-        const f64 d = std::fabs(keel::as<f64>(a[i]) - keel::as<f64>(b[i]));
+        const f64 d = keel::abs(keel::as<f64>(a[i]) - keel::as<f64>(b[i]));
         if (d > m) m = d;
     }
     return m;
@@ -115,7 +112,7 @@ Array<c64> naive_dft(ArrayRef<c64> x, FftDirection dir,
         if (norm == FftNormalization::Backward && dir == FftDirection::Inverse) {
             scale = 1.0 / keel::as<f64>(n);
         } else if (norm == FftNormalization::Ortho) {
-            scale = 1.0 / std::sqrt(keel::as<f64>(n));
+            scale = 1.0 / keel::sqrt(keel::as<f64>(n));
         }
     }
 
@@ -125,8 +122,8 @@ Array<c64> naive_dft(ArrayRef<c64> x, FftDirection dir,
         for (usize j = 0; j < n; ++j) {
             const u64 prod = (keel::as<u64>(k) * keel::as<u64>(j)) % keel::as<u64>(n);
             const f64 angle = sign * two_pi_over_n * keel::as<f64>(prod);
-            const f64 wr = std::cos(angle);
-            const f64 wi = std::sin(angle);
+            const f64 wr = keel::cos(angle);
+            const f64 wi = keel::sin(angle);
             sum_re += x[j].re * wr - x[j].im * wi;
             sum_im += x[j].re * wi + x[j].im * wr;
         }
@@ -160,23 +157,23 @@ void test_complex_and_shift() {
     static_assert(norm_sq(a32) == 25.0f);
 
     // Even and odd fftshift / ifftshift round-trip
-    const int even_in[6] = {0, 1, 2, 3, 4, 5};
-    const int even_expected[6] = {3, 4, 5, 0, 1, 2};
-    int even_shifted[6]{};
-    int even_back[6]{};
-    fftshift_1d<int>(even_in, even_shifted);
-    ifftshift_1d<int>(even_shifted, even_back);
+    const i32 even_in[6] = {0, 1, 2, 3, 4, 5};
+    const i32 even_expected[6] = {3, 4, 5, 0, 1, 2};
+    i32 even_shifted[6]{};
+    i32 even_back[6]{};
+    fftshift_1d<i32>(even_in, even_shifted);
+    ifftshift_1d<i32>(even_shifted, even_back);
     for (usize i = 0; i < 6; ++i) {
         TEST_CHECK(even_shifted[i] == even_expected[i]);
         TEST_CHECK(even_back[i] == even_in[i]);
     }
 
-    const int odd_in[5] = {0, 1, 2, 3, 4};
-    const int odd_expected[5] = {3, 4, 0, 1, 2};
-    int odd_shifted[5]{};
-    int odd_back[5]{};
-    fftshift_1d<int>(odd_in, odd_shifted);
-    ifftshift_1d<int>(odd_shifted, odd_back);
+    const i32 odd_in[5] = {0, 1, 2, 3, 4};
+    const i32 odd_expected[5] = {3, 4, 0, 1, 2};
+    i32 odd_shifted[5]{};
+    i32 odd_back[5]{};
+    fftshift_1d<i32>(odd_in, odd_shifted);
+    ifftshift_1d<i32>(odd_shifted, odd_back);
     for (usize i = 0; i < 5; ++i) {
         TEST_CHECK(odd_shifted[i] == odd_expected[i]);
         TEST_CHECK(odd_back[i] == odd_in[i]);
@@ -580,7 +577,7 @@ void test_plans_arena_and_zero_exec_allocations() {
     const usize arena_used_before_exec = custom_arena.used();
     set_default_allocator(&counting);
 
-    for (int iter = 0; iter < 4; ++iter) {
+    for (i32 iter = 0; iter < 4; ++iter) {
         plan_pow2.exec(c512, c512_out, FftDirection::Forward);
         plan_pow2.exec_inplace(c512_out, FftDirection::Inverse);
         plan_pow2.exec_rfft(r512, h512);
@@ -727,36 +724,36 @@ void test_strided_nd_batches() {
 void test_std_complex_interop() {
     Rng rng;
     constexpr usize kLen = 64;
-    std::complex<double> buf64[kLen]{};
-    std::complex<double> orig64[kLen]{};
-    std::complex<float> buf32[kLen]{};
-    std::complex<float> orig32[kLen]{};
+    std::complex<f64> buf64[kLen]{};  // keel-lint: ignore
+    std::complex<f64> orig64[kLen]{}; // keel-lint: ignore
+    std::complex<f32> buf32[kLen]{};  // keel-lint: ignore
+    std::complex<f32> orig32[kLen]{}; // keel-lint: ignore
 
     for (usize i = 0; i < kLen; ++i) {
-        const double re = rng.next_f64();
-        const double im = rng.next_f64();
-        buf64[i] = std::complex<double>(re, im);
+        const f64 re = rng.next_f64();
+        const f64 im = rng.next_f64();
+        buf64[i] = std::complex<f64>(re, im); // keel-lint: ignore
         orig64[i] = buf64[i];
-        buf32[i] = std::complex<float>(keel::as<float>(re), keel::as<float>(im));
+        buf32[i] = std::complex<f32>(keel::as<f32>(re), keel::as<f32>(im)); // keel-lint: ignore
         orig32[i] = buf32[i];
     }
 
     const c64 converted = from_std_complex(buf64[0]);
     TEST_CHECK(to_std_complex(converted) == buf64[0]);
 
-    fft_1d_inplace(std::span<std::complex<double>>(buf64, kLen));
-    ifft_1d_inplace(std::span<std::complex<double>>(buf64, kLen));
+    fft_1d_inplace(std::span<std::complex<f64>>(buf64, kLen));  // keel-lint: ignore
+    ifft_1d_inplace(std::span<std::complex<f64>>(buf64, kLen)); // keel-lint: ignore
     TEST_CHECK(max_abs_diff_c64(as_complex_ref(buf64, kLen), as_complex_ref(orig64, kLen)) < 1e-11);
 
-    std::complex<float> spec32[kLen]{};
-    std::complex<float> rec32[kLen]{};
-    fft_1d(std::span<const std::complex<float>>(buf32, kLen), std::span<std::complex<float>>(spec32, kLen));
-    ifft_1d(std::span<const std::complex<float>>(spec32, kLen), std::span<std::complex<float>>(rec32, kLen));
+    std::complex<f32> spec32[kLen]{}; // keel-lint: ignore
+    std::complex<f32> rec32[kLen]{};  // keel-lint: ignore
+    fft_1d(std::span<const std::complex<f32>>(buf32, kLen), std::span<std::complex<f32>>(spec32, kLen));  // keel-lint: ignore
+    ifft_1d(std::span<const std::complex<f32>>(spec32, kLen), std::span<std::complex<f32>>(rec32, kLen)); // keel-lint: ignore
     TEST_CHECK(max_abs_diff_c32(as_complex_ref(rec32, kLen), as_complex_ref(orig32, kLen)) < 1e-5);
 
     Array<c64> keel_arr(8, c64(1.25, -0.5));
     auto std_span = to_std_complex_span(MutArrayRef<c64>(keel_arr));
-    TEST_CHECK(std_span.size() == 8 && std_span[0] == std::complex<double>(1.25, -0.5));
+    TEST_CHECK(std_span.size() == 8 && std_span[0] == std::complex<f64>(1.25, -0.5)); // keel-lint: ignore
 }
 
 } // namespace
@@ -771,9 +768,9 @@ int main() {
     test_std_complex_interop();
 
     if (g_tests_failed != 0) {
-        std::fprintf(stderr, "%d test check(s) FAILED (%d passed)\n", g_tests_failed, g_tests_passed);
+        keel::eprintln("{} test check(s) FAILED ({} passed)", g_tests_failed, g_tests_passed);
         return 1;
     }
-    std::printf("All %d keel::fft test checks passed.\n", g_tests_passed);
+    keel::println("All {} keel::fft test checks passed.", g_tests_passed);
     return 0;
 }
