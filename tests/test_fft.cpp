@@ -3,7 +3,9 @@
 
 #include "keel/arena.h"
 #include "keel/format.h"
+#include "keel/fs.h"
 #include "keel/math.h"
+#include "keel/string.h"
 
 using namespace keel;
 using namespace keel::fft;
@@ -513,11 +515,15 @@ void counting_free(void* ctx, void* ptr, usize size, usize align) noexcept {
 void test_plans_arena_and_zero_exec_allocations() {
     Rng rng;
 
-    // Invalid n == 0 returns InvalidArgument
+    // Invalid n == 0 or overflowing n > 2^30 returns InvalidArgument
     auto bad64 = FftPlan1D::create(0);
     TEST_CHECK(bad64.is_err() && bad64.error().code == ErrorCode::InvalidArgument);
+    auto bad64_huge = FftPlan1D::create((usize{1} << 30) + 1);
+    TEST_CHECK(bad64_huge.is_err() && bad64_huge.error().code == ErrorCode::InvalidArgument);
     auto bad32 = FftPlan1DF32::create(0);
     TEST_CHECK(bad32.is_err() && bad32.error().code == ErrorCode::InvalidArgument);
+    auto bad32_huge = FftPlan1DF32::create((usize{1} << 30) + 1);
+    TEST_CHECK(bad32_huge.is_err() && bad32_huge.error().code == ErrorCode::InvalidArgument);
 
     // Custom Arena allocator routing + move + clone + multi-call reuse
     Arena custom_arena(2 * 1024 * 1024);
@@ -679,6 +685,11 @@ void test_strided_nd_batches() {
 
                 // When target_n == axis_len, verify full C2C, RFFT/IRFFT, and Symmetric IFFT round-trips!
                 if (target_n == axis_len) {
+                    // In-place aliased fft_batch(buf, buf, layout) must match out-of-place
+                    Array<c64> inplace64 = tensor64.clone();
+                    fft_batch(inplace64, inplace64, layout, FftDirection::Forward);
+                    TEST_CHECK(max_abs_diff_c64(inplace64, batch_out64) < 1e-12);
+
                     Array<c64> inv_out64(total);
                     ifft_batch(batch_out64, inv_out64, layout);
                     TEST_CHECK(max_abs_diff_c64(inv_out64, tensor64) < 1e-11);
@@ -756,9 +767,113 @@ void test_std_complex_interop() {
     TEST_CHECK(std_span.size() == 8 && std_span[0] == std::complex<f64>(1.25, -0.5)); // keel-lint: ignore
 }
 
+template <typename T>
+bool write_bin(keel::StringRef dir, keel::StringRef name, ArrayRef<T> arr) {
+    keel::String path = keel::format("{}/{}", dir, name);
+    ArrayRef<u8> bytes(reinterpret_cast<const u8*>(arr.data()), arr.size() * sizeof(T));
+    return keel::fs_write_file(path, bytes).is_ok();
+}
+
+i32 dump_reference(keel::StringRef dir) {
+    Rng rng;
+
+    // 1. 1D transforms across pow2 (incl. Radix-4 SoA 16384), even composite, and odd prime lengths
+    const usize sizes[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 31, 32, 63, 64, 100, 127, 255, 256, 513, 1000, 1024, 1025, 4096, 16384};
+    for (usize n : sizes) {
+        Array<c64> c64_in(n);
+        Array<c32> c32_in(n);
+        Array<f64> r64_in(n);
+        Array<f32> r32_in(n);
+        for (usize i = 0; i < n; ++i) {
+            const f64 re = rng.next_f64();
+            const f64 im = rng.next_f64();
+            c64_in[i] = c64(re, im);
+            c32_in[i] = c32(as<f32>(re), as<f32>(im));
+            r64_in[i] = re;
+            r32_in[i] = as<f32>(re);
+        }
+
+        Array<c64> fwd64(n), inv64(n), ortho64(n), rfull64(n);
+        Array<c64> rhalf64((n >> 1) + 1);
+        Array<f64> ir64(n);
+        fft_1d(c64_in, fwd64, FftNormalization::Backward);
+        ifft_1d(c64_in, inv64, FftNormalization::Backward);
+        fft_1d(c64_in, ortho64, FftNormalization::Ortho);
+        fft_1d_real(r64_in, rfull64, FftNormalization::Backward);
+        rfft_1d(r64_in, rhalf64, FftNormalization::Backward);
+        irfft_1d(rhalf64, ir64, n, FftNormalization::Backward);
+
+        Array<c32> fwd32(n), rhalf32((n >> 1) + 1);
+        Array<f32> ir32(n);
+        fft_1d(c32_in, fwd32, FftNormalization::Backward);
+        rfft_1d(r32_in, rhalf32, FftNormalization::Backward);
+        irfft_1d(rhalf32, ir32, n, FftNormalization::Backward);
+
+        if (!write_bin(dir, keel::format("c64_in_{}.bin", n), ArrayRef<c64>(c64_in))) return 2;
+        if (!write_bin(dir, keel::format("c64_fwd_{}.bin", n), ArrayRef<c64>(fwd64))) return 2;
+        if (!write_bin(dir, keel::format("c64_inv_{}.bin", n), ArrayRef<c64>(inv64))) return 2;
+        if (!write_bin(dir, keel::format("c64_ortho_{}.bin", n), ArrayRef<c64>(ortho64))) return 2;
+        if (!write_bin(dir, keel::format("r64_in_{}.bin", n), ArrayRef<f64>(r64_in))) return 2;
+        if (!write_bin(dir, keel::format("r64_full_{}.bin", n), ArrayRef<c64>(rfull64))) return 2;
+        if (!write_bin(dir, keel::format("r64_half_{}.bin", n), ArrayRef<c64>(rhalf64))) return 2;
+        if (!write_bin(dir, keel::format("r64_irfft_{}.bin", n), ArrayRef<f64>(ir64))) return 2;
+        if (!write_bin(dir, keel::format("c32_in_{}.bin", n), ArrayRef<c32>(c32_in))) return 2;
+        if (!write_bin(dir, keel::format("c32_fwd_{}.bin", n), ArrayRef<c32>(fwd32))) return 2;
+        if (!write_bin(dir, keel::format("r32_in_{}.bin", n), ArrayRef<f32>(r32_in))) return 2;
+        if (!write_bin(dir, keel::format("r32_half_{}.bin", n), ArrayRef<c32>(rhalf32))) return 2;
+        if (!write_bin(dir, keel::format("r32_irfft_{}.bin", n), ArrayRef<f32>(ir32))) return 2;
+    }
+
+    // 2. Zero-padding and truncation (input len 11 -> target 5, 16, 23)
+    {
+        Array<c64> pad_in(11);
+        for (usize i = 0; i < 11; ++i) pad_in[i] = c64(rng.next_f64(), rng.next_f64());
+        if (!write_bin(dir, "pad_in.bin", ArrayRef<c64>(pad_in))) return 2;
+        for (usize dst_n : {usize{5}, usize{16}, usize{23}}) {
+            Array<c64> out(dst_n);
+            fft_1d(pad_in, out);
+            if (!write_bin(dir, keel::format("pad_out_{}.bin", dst_n), ArrayRef<c64>(out))) return 2;
+        }
+    }
+
+    // 3. 3D strided batches [4, 6, 5] in both column-major and row-major across all 3 axes
+    {
+        const usize dims[3] = {4, 6, 5};
+        const usize total = 120;
+        Array<c64> t64(total);
+        Array<f64> rt64(total);
+        for (usize i = 0; i < total; ++i) {
+            const f64 re = rng.next_f64();
+            t64[i] = c64(re, rng.next_f64());
+            rt64[i] = re;
+        }
+        if (!write_bin(dir, "t3d_c64.bin", ArrayRef<c64>(t64))) return 2;
+        if (!write_bin(dir, "t3d_r64.bin", ArrayRef<f64>(rt64))) return 2;
+        for (usize axis = 0; axis < 3; ++axis) {
+            const FftBatchLayout col_l = FftBatchLayout::from_col_major(dims, axis);
+            const FftBatchLayout row_l = FftBatchLayout::from_row_major(dims, axis);
+            Array<c64> col_out(total), row_out(total), col_real(total), row_real(total);
+            fft_batch(t64, col_out, col_l, FftDirection::Forward);
+            fft_batch(t64, row_out, row_l, FftDirection::Forward);
+            fft_batch_real(rt64, col_real, col_l);
+            fft_batch_real(rt64, row_real, row_l);
+            if (!write_bin(dir, keel::format("t3d_col_ax{}.bin", axis), ArrayRef<c64>(col_out))) return 2;
+            if (!write_bin(dir, keel::format("t3d_row_ax{}.bin", axis), ArrayRef<c64>(row_out))) return 2;
+            if (!write_bin(dir, keel::format("t3d_col_real_ax{}.bin", axis), ArrayRef<c64>(col_real))) return 2;
+            if (!write_bin(dir, keel::format("t3d_row_real_ax{}.bin", axis), ArrayRef<c64>(row_real))) return 2;
+        }
+    }
+
+    return 0;
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc >= 3 && keel::StringRef(argv[1]) == "--dump-ref") {
+        return dump_reference(keel::StringRef(argv[2]));
+    }
+
     test_complex_and_shift();
     test_power_of_two_and_low_level_kernels();
     test_bluestein_arbitrary_lengths_and_padding();

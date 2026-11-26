@@ -754,7 +754,7 @@ void exec_plan_batch_symmetric_ifft(const PlanView<T, Cplx>& p, ArrayRef<Cplx> s
 // ============================================================================
 
 Result<FftPlan1D> FftPlan1D::create(usize n, Allocator* alloc) {
-    if (n == 0) {
+    if (n == 0 || n > (usize{1} << 30)) {
         return ErrorCode::InvalidArgument;
     }
     FftPlan1D plan;
@@ -848,7 +848,7 @@ void FftPlan1D::exec_batch_symmetric_ifft(ArrayRef<c64> src, MutArrayRef<f64> ds
 // ============================================================================
 
 Result<FftPlan1DF32> FftPlan1DF32::create(usize n, Allocator* alloc) {
-    if (n == 0) {
+    if (n == 0 || n > (usize{1} << 30)) {
         return ErrorCode::InvalidArgument;
     }
     FftPlan1DF32 plan;
