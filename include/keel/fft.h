@@ -248,8 +248,6 @@ public:
     using Real = T;
     using ComplexType = Complex<T>;
 
-    struct Impl;
-
     FftPlan1DT() noexcept = default;
     FftPlan1DT(const FftPlan1DT&) = delete;
     FftPlan1DT& operator=(const FftPlan1DT&) = delete;
@@ -405,9 +403,8 @@ public:
                                    FftNormalization norm,
                                    Arena& scratch) const noexcept;
 
-    [[nodiscard]] const Impl* raw_impl() const noexcept { return m_impl; }
-
 private:
+    struct Impl;
     explicit FftPlan1DT(Impl* impl, Allocator* alloc) noexcept : m_impl(impl), m_alloc(alloc) {}
     void destroy() noexcept;
 
@@ -589,44 +586,6 @@ void irfft_2d(ArrayRef<c32> half_src, MutArrayRef<f32> dst, usize rows, usize co
               FftNormalization norm = FftNormalization::Backward) noexcept;
 void irfft_2d(ArrayRef<c32> half_src, MutArrayRef<f32> dst, usize rows, usize cols,
               FftStorageOrder order, FftNormalization norm, Arena& scratch) noexcept;
-
-// ============================================================================
-// Low-Level Power-of-2 Kernel Entry Points (SIMD & Portable)
-// ============================================================================
-
-namespace fft_kernels {
-
-void fill_twiddles_f64(MutArrayRef<c64> w, usize n, FftDirection dir = FftDirection::Forward) noexcept;
-void fill_twiddles_f32(MutArrayRef<c32> w, usize n, FftDirection dir = FftDirection::Forward) noexcept;
-
-void fft_radix2_inplace(c64* buf, usize n, const c64* w_fwd) noexcept;
-void fft_radix2_inplace(c32* buf, usize n, const c32* w_fwd) noexcept;
-
-void fft_radix4_inplace(c64* buf, usize n, const c64* w_fwd) noexcept;
-void fft_radix4_inplace(c32* buf, usize n, const c32* w_fwd) noexcept;
-
-void fft_stockham_inplace(c64* buf, usize n, const c64* w_fwd) noexcept;
-void fft_stockham_inplace(c32* buf, usize n, const c32* w_fwd) noexcept;
-
-void fft_radix2_soa_inplace(c64* buf, usize n, const c64* w_fwd) noexcept;
-void fft_radix2_soa_inplace(c32* buf, usize n, const c32* w_fwd) noexcept;
-
-void fft_radix4_soa_inplace(c64* buf, usize n, const c64* w_fwd) noexcept;
-void fft_radix4_soa_inplace(c32* buf, usize n, const c32* w_fwd) noexcept;
-
-void fft_soa_stages_inplace(f64* re, f64* im, usize n, const c64* w_fwd) noexcept;
-void fft_soa_stages_inplace(f32* re, f32* im, usize n, const c32* w_fwd) noexcept;
-
-} // namespace fft_kernels
-
-using fft_kernels::fft_radix2_inplace;
-using fft_kernels::fft_radix2_soa_inplace;
-using fft_kernels::fft_radix4_inplace;
-using fft_kernels::fft_radix4_soa_inplace;
-using fft_kernels::fft_soa_stages_inplace;
-using fft_kernels::fft_stockham_inplace;
-using fft_kernels::fill_twiddles_f32;
-using fft_kernels::fill_twiddles_f64;
 
 // ============================================================================
 // Spectrum Shift Helpers (DC <-> Center, 1-D & 2-D, In-Place Safe)

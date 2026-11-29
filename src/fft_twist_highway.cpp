@@ -489,89 +489,89 @@ HWY_EXPORT(BluesteinPostChirpF32);
 HWY_EXPORT(BluesteinPostChirpSoaF64);
 HWY_EXPORT(BluesteinPostChirpSoaF32);
 
-void rfft_untwist_f64(const f64* z_re, const f64* z_im, usize n,
-                      const f64* w_re, const f64* w_im, f64 scale,
-                      c64* dst, bool write_conjugate_tail) noexcept {
+void rfft_untwist(const f64* z_re, const f64* z_im, usize n,
+                  const f64* w_re, const f64* w_im, f64 scale,
+                  c64* dst, bool write_conjugate_tail) noexcept {
     HWY_DYNAMIC_DISPATCH(RfftUntwistF64)(z_re, z_im, n, w_re, w_im, scale, dst, write_conjugate_tail);
 }
 
-void rfft_untwist_f32(const f32* z_re, const f32* z_im, usize n,
-                      const f32* w_re, const f32* w_im, f32 scale,
-                      c32* dst, bool write_conjugate_tail) noexcept {
+void rfft_untwist(const f32* z_re, const f32* z_im, usize n,
+                  const f32* w_re, const f32* w_im, f32 scale,
+                  c32* dst, bool write_conjugate_tail) noexcept {
     HWY_DYNAMIC_DISPATCH(RfftUntwistF32)(z_re, z_im, n, w_re, w_im, scale, dst, write_conjugate_tail);
 }
 
-void irfft_twist_f64(const c64* half_src, usize n,
-                     const f64* w_re, const f64* w_im,
-                     f64* z_re, f64* z_im) noexcept {
+void irfft_twist(const c64* half_src, usize n,
+                 const f64* w_re, const f64* w_im,
+                 f64* z_re, f64* z_im) noexcept {
     HWY_DYNAMIC_DISPATCH(IrfftTwistF64)(half_src, n, w_re, w_im, z_re, z_im);
 }
 
-void irfft_twist_f32(const c32* half_src, usize n,
-                     const f32* w_re, const f32* w_im,
-                     f32* z_re, f32* z_im) noexcept {
+void irfft_twist(const c32* half_src, usize n,
+                 const f32* w_re, const f32* w_im,
+                 f32* z_re, f32* z_im) noexcept {
     HWY_DYNAMIC_DISPATCH(IrfftTwistF32)(half_src, n, w_re, w_im, z_re, z_im);
 }
 
-void bluestein_pre_chirp_f64(const c64* src, usize src_len, usize conv_m,
-                             const f64* chirp_re, const f64* chirp_im,
-                             FftDirection dir, f64* u_re, f64* u_im) noexcept {
+void bluestein_pre_chirp(const c64* src, usize src_len, usize conv_m,
+                         const f64* chirp_re, const f64* chirp_im,
+                         FftDirection dir, f64* u_re, f64* u_im) noexcept {
     HWY_DYNAMIC_DISPATCH(BluesteinPreChirpF64)(src, src_len, conv_m, chirp_re, chirp_im, dir, u_re, u_im);
 }
 
-void bluestein_pre_chirp_f32(const c32* src, usize src_len, usize conv_m,
-                             const f32* chirp_re, const f32* chirp_im,
-                             FftDirection dir, f32* u_re, f32* u_im) noexcept {
+void bluestein_pre_chirp(const c32* src, usize src_len, usize conv_m,
+                         const f32* chirp_re, const f32* chirp_im,
+                         FftDirection dir, f32* u_re, f32* u_im) noexcept {
     HWY_DYNAMIC_DISPATCH(BluesteinPreChirpF32)(src, src_len, conv_m, chirp_re, chirp_im, dir, u_re, u_im);
 }
 
-void bluestein_pre_chirp_soa_f64(const f64* src_re, const f64* src_im, usize n, usize conv_m,
-                                 const f64* chirp_re, const f64* chirp_im,
-                                 FftDirection dir, f64* u_re, f64* u_im) noexcept {
+void bluestein_pre_chirp_soa(const f64* src_re, const f64* src_im, usize n, usize conv_m,
+                             const f64* chirp_re, const f64* chirp_im,
+                             FftDirection dir, f64* u_re, f64* u_im) noexcept {
     HWY_DYNAMIC_DISPATCH(BluesteinPreChirpSoaF64)(src_re, src_im, n, conv_m, chirp_re, chirp_im, dir, u_re, u_im);
 }
 
-void bluestein_pre_chirp_soa_f32(const f32* src_re, const f32* src_im, usize n, usize conv_m,
-                                 const f32* chirp_re, const f32* chirp_im,
-                                 FftDirection dir, f32* u_re, f32* u_im) noexcept {
+void bluestein_pre_chirp_soa(const f32* src_re, const f32* src_im, usize n, usize conv_m,
+                             const f32* chirp_re, const f32* chirp_im,
+                             FftDirection dir, f32* u_re, f32* u_im) noexcept {
     HWY_DYNAMIC_DISPATCH(BluesteinPreChirpSoaF32)(src_re, src_im, n, conv_m, chirp_re, chirp_im, dir, u_re, u_im);
 }
 
-void bluestein_pointwise_mul_f64(f64* u_re, f64* u_im,
-                                 const f64* vf_re, const f64* vf_im,
-                                 usize conv_m, FftDirection dir) noexcept {
+void bluestein_pointwise_mul(f64* u_re, f64* u_im,
+                             const f64* vf_re, const f64* vf_im,
+                             usize conv_m, FftDirection dir) noexcept {
     HWY_DYNAMIC_DISPATCH(BluesteinPointwiseMulF64)(u_re, u_im, vf_re, vf_im, conv_m, dir);
 }
 
-void bluestein_pointwise_mul_f32(f32* u_re, f32* u_im,
-                                 const f32* vf_re, const f32* vf_im,
-                                 usize conv_m, FftDirection dir) noexcept {
+void bluestein_pointwise_mul(f32* u_re, f32* u_im,
+                             const f32* vf_re, const f32* vf_im,
+                             usize conv_m, FftDirection dir) noexcept {
     HWY_DYNAMIC_DISPATCH(BluesteinPointwiseMulF32)(u_re, u_im, vf_re, vf_im, conv_m, dir);
 }
 
-void bluestein_post_chirp_f64(const f64* u_re, const f64* u_im, usize n,
-                              const f64* chirp_re, const f64* chirp_im,
-                              FftDirection dir, f64 combined_scale, c64* dst) noexcept {
+void bluestein_post_chirp(const f64* u_re, const f64* u_im, usize n,
+                          const f64* chirp_re, const f64* chirp_im,
+                          FftDirection dir, f64 combined_scale, c64* dst) noexcept {
     HWY_DYNAMIC_DISPATCH(BluesteinPostChirpF64)(u_re, u_im, n, chirp_re, chirp_im, dir, combined_scale, dst);
 }
 
-void bluestein_post_chirp_f32(const f32* u_re, const f32* u_im, usize n,
-                              const f32* chirp_re, const f32* chirp_im,
-                              FftDirection dir, f32 combined_scale, c32* dst) noexcept {
+void bluestein_post_chirp(const f32* u_re, const f32* u_im, usize n,
+                          const f32* chirp_re, const f32* chirp_im,
+                          FftDirection dir, f32 combined_scale, c32* dst) noexcept {
     HWY_DYNAMIC_DISPATCH(BluesteinPostChirpF32)(u_re, u_im, n, chirp_re, chirp_im, dir, combined_scale, dst);
 }
 
-void bluestein_post_chirp_soa_f64(const f64* u_re, const f64* u_im, usize n,
-                                  const f64* chirp_re, const f64* chirp_im,
-                                  FftDirection dir, f64 combined_scale,
-                                  f64* dst_re, f64* dst_im) noexcept {
+void bluestein_post_chirp_soa(const f64* u_re, const f64* u_im, usize n,
+                              const f64* chirp_re, const f64* chirp_im,
+                              FftDirection dir, f64 combined_scale,
+                              f64* dst_re, f64* dst_im) noexcept {
     HWY_DYNAMIC_DISPATCH(BluesteinPostChirpSoaF64)(u_re, u_im, n, chirp_re, chirp_im, dir, combined_scale, dst_re, dst_im);
 }
 
-void bluestein_post_chirp_soa_f32(const f32* u_re, const f32* u_im, usize n,
-                                  const f32* chirp_re, const f32* chirp_im,
-                                  FftDirection dir, f32 combined_scale,
-                                  f32* dst_re, f32* dst_im) noexcept {
+void bluestein_post_chirp_soa(const f32* u_re, const f32* u_im, usize n,
+                              const f32* chirp_re, const f32* chirp_im,
+                              FftDirection dir, f32 combined_scale,
+                              f32* dst_re, f32* dst_im) noexcept {
     HWY_DYNAMIC_DISPATCH(BluesteinPostChirpSoaF32)(u_re, u_im, n, chirp_re, chirp_im, dir, combined_scale, dst_re, dst_im);
 }
 

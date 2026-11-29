@@ -201,116 +201,105 @@ template <typename T>
 }
 
 // ============================================================================
-// Backend Dispatch Entry Points (Implemented by Highway SIMD or Portable C++20)
+// Backend Dispatch Entry Points (Overloaded for `f64` and `f32`)
 // ============================================================================
 
-// Single-pass AoS -> AoS transform for `stages.size() == 1` (`n` in `{2, 3, 4, 5, 8}`) or `n == 16`.
-void fft_small_codelet_f64(const c64* src, c64* dst, usize n, FftDirection dir, f64 scale) noexcept;
-void fft_small_codelet_f32(const c32* src, c32* dst, usize n, FftDirection dir, f32 scale) noexcept;
+void fft_small_codelet(const c64* src, c64* dst, usize n, FftDirection dir, f64 scale) noexcept;
+void fft_small_codelet(const c32* src, c32* dst, usize n, FftDirection dir, f32 scale) noexcept;
 
-// Multi-stage Stockham pipeline: AoS `src` -> SoA ping-pong (`buf0`, `buf1`) -> AoS `dst` (with fused `scale`).
-void stockham_exec_aos_f64(const c64* src, c64* dst,
-                           const StockhamStage* stages, usize stage_count,
-                           const f64* tw_re, const f64* tw_im,
-                           f64* scratch_base, usize skew_stride,
-                           FftDirection dir, f64 scale) noexcept;
+void stockham_exec_aos(const c64* src, c64* dst,
+                       const StockhamStage* stages, usize stage_count,
+                       const f64* tw_re, const f64* tw_im,
+                       f64* scratch_base, usize skew_stride,
+                       FftDirection dir, f64 scale) noexcept;
+void stockham_exec_aos(const c32* src, c32* dst,
+                       const StockhamStage* stages, usize stage_count,
+                       const f32* tw_re, const f32* tw_im,
+                       f32* scratch_base, usize skew_stride,
+                       FftDirection dir, f32 scale) noexcept;
 
-void stockham_exec_aos_f32(const c32* src, c32* dst,
-                           const StockhamStage* stages, usize stage_count,
-                           const f32* tw_re, const f32* tw_im,
-                           f32* scratch_base, usize skew_stride,
-                           FftDirection dir, f32 scale) noexcept;
+void stockham_exec_aos_to_soa(const c64* src, f64* dst_re, f64* dst_im,
+                              const StockhamStage* stages, usize stage_count,
+                              const f64* tw_re, const f64* tw_im,
+                              f64* scratch_tmp_re, f64* scratch_tmp_im,
+                              FftDirection dir) noexcept;
+void stockham_exec_aos_to_soa(const c32* src, f32* dst_re, f32* dst_im,
+                              const StockhamStage* stages, usize stage_count,
+                              const f32* tw_re, const f32* tw_im,
+                              f32* scratch_tmp_re, f32* scratch_tmp_im,
+                              FftDirection dir) noexcept;
 
-// Multi-stage (or 1-stage) Stockham: AoS `src` -> SoA `(dst_re, dst_im)` (unscaled, used by RFFT).
-void stockham_exec_aos_to_soa_f64(const c64* src, f64* dst_re, f64* dst_im,
-                                  const StockhamStage* stages, usize stage_count,
-                                  const f64* tw_re, const f64* tw_im,
-                                  f64* scratch_tmp_re, f64* scratch_tmp_im,
-                                  FftDirection dir) noexcept;
+void stockham_exec_soa_to_aos(f64* src_re, f64* src_im, c64* dst,
+                              const StockhamStage* stages, usize stage_count,
+                              const f64* tw_re, const f64* tw_im,
+                              f64* scratch_tmp_re, f64* scratch_tmp_im,
+                              FftDirection dir, f64 scale) noexcept;
+void stockham_exec_soa_to_aos(f32* src_re, f32* src_im, c32* dst,
+                              const StockhamStage* stages, usize stage_count,
+                              const f32* tw_re, const f32* tw_im,
+                              f32* scratch_tmp_re, f32* scratch_tmp_im,
+                              FftDirection dir, f32 scale) noexcept;
 
-void stockham_exec_aos_to_soa_f32(const c32* src, f32* dst_re, f32* dst_im,
-                                  const StockhamStage* stages, usize stage_count,
-                                  const f32* tw_re, const f32* tw_im,
-                                  f32* scratch_tmp_re, f32* scratch_tmp_im,
-                                  FftDirection dir) noexcept;
+void stockham_exec_soa(f64* io_re, f64* io_im,
+                       const StockhamStage* stages, usize stage_count,
+                       const f64* tw_re, const f64* tw_im,
+                       f64* scratch_tmp_re, f64* scratch_tmp_im,
+                       FftDirection dir) noexcept;
+void stockham_exec_soa(f32* io_re, f32* io_im,
+                       const StockhamStage* stages, usize stage_count,
+                       const f32* tw_re, const f32* tw_im,
+                       f32* scratch_tmp_re, f32* scratch_tmp_im,
+                       FftDirection dir) noexcept;
 
-// Multi-stage (or 1-stage) Stockham: mutable SoA `(src_re, src_im)` -> AoS `dst` with fused `scale` (used by IRFFT).
-void stockham_exec_soa_to_aos_f64(f64* src_re, f64* src_im, c64* dst,
-                                  const StockhamStage* stages, usize stage_count,
-                                  const f64* tw_re, const f64* tw_im,
-                                  f64* scratch_tmp_re, f64* scratch_tmp_im,
-                                  FftDirection dir, f64 scale) noexcept;
+void bluestein_pre_chirp(const c64* src, usize src_len, usize conv_m,
+                         const f64* chirp_re, const f64* chirp_im,
+                         FftDirection dir, f64* u_re, f64* u_im) noexcept;
+void bluestein_pre_chirp(const c32* src, usize src_len, usize conv_m,
+                         const f32* chirp_re, const f32* chirp_im,
+                         FftDirection dir, f32* u_re, f32* u_im) noexcept;
 
-void stockham_exec_soa_to_aos_f32(f32* src_re, f32* src_im, c32* dst,
-                                  const StockhamStage* stages, usize stage_count,
-                                  const f32* tw_re, const f32* tw_im,
-                                  f32* scratch_tmp_re, f32* scratch_tmp_im,
-                                  FftDirection dir, f32 scale) noexcept;
-
-// Pure SoA -> SoA Stockham (unscaled, used inside Bluestein convolution).
-void stockham_exec_soa_f64(f64* io_re, f64* io_im,
-                           const StockhamStage* stages, usize stage_count,
-                           const f64* tw_re, const f64* tw_im,
-                           f64* scratch_tmp_re, f64* scratch_tmp_im,
-                           FftDirection dir) noexcept;
-
-void stockham_exec_soa_f32(f32* io_re, f32* io_im,
-                           const StockhamStage* stages, usize stage_count,
-                           const f32* tw_re, const f32* tw_im,
-                           f32* scratch_tmp_re, f32* scratch_tmp_im,
-                           FftDirection dir) noexcept;
-
-// Vectorized Bluestein helpers (SoA chirp `chirp_re, chirp_im` = `exp(+i * pi * k^2 / n)` for Forward `conj` / Inverse).
-void bluestein_pre_chirp_f64(const c64* src, usize src_len, usize conv_m,
+void bluestein_pre_chirp_soa(const f64* src_re, const f64* src_im, usize n, usize conv_m,
                              const f64* chirp_re, const f64* chirp_im,
                              FftDirection dir, f64* u_re, f64* u_im) noexcept;
-void bluestein_pre_chirp_f32(const c32* src, usize src_len, usize conv_m,
+void bluestein_pre_chirp_soa(const f32* src_re, const f32* src_im, usize n, usize conv_m,
                              const f32* chirp_re, const f32* chirp_im,
                              FftDirection dir, f32* u_re, f32* u_im) noexcept;
 
-void bluestein_pointwise_mul_f64(f64* u_re, f64* u_im,
-                                 const f64* vf_re, const f64* vf_im,
-                                 usize conv_m, FftDirection dir) noexcept;
-void bluestein_pointwise_mul_f32(f32* u_re, f32* u_im,
-                                 const f32* vf_re, const f32* vf_im,
-                                 usize conv_m, FftDirection dir) noexcept;
+void bluestein_pointwise_mul(f64* u_re, f64* u_im,
+                             const f64* vf_re, const f64* vf_im,
+                             usize conv_m, FftDirection dir) noexcept;
+void bluestein_pointwise_mul(f32* u_re, f32* u_im,
+                             const f32* vf_re, const f32* vf_im,
+                             usize conv_m, FftDirection dir) noexcept;
 
-void bluestein_post_chirp_f64(const f64* u_re, const f64* u_im, usize n,
+void bluestein_post_chirp(const f64* u_re, const f64* u_im, usize n,
+                          const f64* chirp_re, const f64* chirp_im,
+                          FftDirection dir, f64 combined_scale, c64* dst) noexcept;
+void bluestein_post_chirp(const f32* u_re, const f32* u_im, usize n,
+                          const f32* chirp_re, const f32* chirp_im,
+                          FftDirection dir, f32 combined_scale, c32* dst) noexcept;
+
+void bluestein_post_chirp_soa(const f64* u_re, const f64* u_im, usize n,
                               const f64* chirp_re, const f64* chirp_im,
-                              FftDirection dir, f64 combined_scale, c64* dst) noexcept;
-void bluestein_post_chirp_f32(const f32* u_re, const f32* u_im, usize n,
+                              FftDirection dir, f64 combined_scale,
+                              f64* dst_re, f64* dst_im) noexcept;
+void bluestein_post_chirp_soa(const f32* u_re, const f32* u_im, usize n,
                               const f32* chirp_re, const f32* chirp_im,
-                              FftDirection dir, f32 combined_scale, c32* dst) noexcept;
+                              FftDirection dir, f32 combined_scale,
+                              f32* dst_re, f32* dst_im) noexcept;
 
-void bluestein_post_chirp_soa_f64(const f64* u_re, const f64* u_im, usize n,
-                                  const f64* chirp_re, const f64* chirp_im,
-                                  FftDirection dir, f64 combined_scale,
-                                  f64* dst_re, f64* dst_im) noexcept;
-void bluestein_post_chirp_soa_f32(const f32* u_re, const f32* u_im, usize n,
-                                  const f32* chirp_re, const f32* chirp_im,
-                                  FftDirection dir, f32 combined_scale,
-                                  f32* dst_re, f32* dst_im) noexcept;
+void rfft_untwist(const f64* z_re, const f64* z_im, usize n,
+                  const f64* w_re, const f64* w_im, f64 scale,
+                  c64* dst, bool write_conjugate_tail) noexcept;
+void rfft_untwist(const f32* z_re, const f32* z_im, usize n,
+                  const f32* w_re, const f32* w_im, f32 scale,
+                  c32* dst, bool write_conjugate_tail) noexcept;
 
-void bluestein_pre_chirp_soa_f64(const f64* src_re, const f64* src_im, usize n, usize conv_m,
-                                 const f64* chirp_re, const f64* chirp_im,
-                                 FftDirection dir, f64* u_re, f64* u_im) noexcept;
-void bluestein_pre_chirp_soa_f32(const f32* src_re, const f32* src_im, usize n, usize conv_m,
-                                 const f32* chirp_re, const f32* chirp_im,
-                                 FftDirection dir, f32* u_re, f32* u_im) noexcept;
-
-// Half-work RFFT / IRFFT SIMD twist kernels (`n = 2 * half`, `w_re/w_im` holds `exp(-2*pi*i * k / n)` for `k in 0..half/2`).
-void rfft_untwist_f64(const f64* z_re, const f64* z_im, usize n,
-                      const f64* w_re, const f64* w_im, f64 scale,
-                      c64* dst, bool write_conjugate_tail) noexcept;
-void rfft_untwist_f32(const f32* z_re, const f32* z_im, usize n,
-                      const f32* w_re, const f32* w_im, f32 scale,
-                      c32* dst, bool write_conjugate_tail) noexcept;
-
-void irfft_twist_f64(const c64* half_src, usize n,
-                     const f64* w_re, const f64* w_im,
-                     f64* z_re, f64* z_im) noexcept;
-void irfft_twist_f32(const c32* half_src, usize n,
-                     const f32* w_re, const f32* w_im,
-                     f32* z_re, f32* z_im) noexcept;
+void irfft_twist(const c64* half_src, usize n,
+                 const f64* w_re, const f64* w_im,
+                 f64* z_re, f64* z_im) noexcept;
+void irfft_twist(const c32* half_src, usize n,
+                 const f32* w_re, const f32* w_im,
+                 f32* z_re, f32* z_im) noexcept;
 
 } // namespace keel::fft::detail

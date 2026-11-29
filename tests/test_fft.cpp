@@ -246,64 +246,27 @@ void test_power_of_two_and_low_level_kernels() {
         ifft_1d_inplace(work32);
         TEST_CHECK(max_abs_diff_c32(work32, in32) < 1e-5);
 
-        // 3. Low-level kernel entry points (f64 & f32)
-        Array<c64> w64(n >> 1);
-        fill_twiddles_f64(w64, n, FftDirection::Forward);
-        Array<c32> w32(n >> 1);
-        fill_twiddles_f32(w32, n, FftDirection::Forward);
-
-        auto check_kernel64 = [&](void (*fn)(c64*, usize, const c64*) noexcept) {
-            Array<c64> b = in64.clone();
-            fn(b.data(), n, w64.data());
-            TEST_CHECK(max_abs_diff_c64(b, ref_fwd64) < 1e-11);
-        };
-        check_kernel64(&fft_radix2_inplace);
-        check_kernel64(&fft_radix4_inplace);
-        check_kernel64(&fft_stockham_inplace);
-        check_kernel64(&fft_radix2_soa_inplace);
-        check_kernel64(&fft_radix4_soa_inplace);
-
+        // 3. Explicit FftPlan1D / FftPlan1DF32 unnormalized & ortho checks (f64 & f32)
         {
-            Array<f64> re(n), im(n);
-            for (usize i = 0; i < n; ++i) {
-                re[i] = in64[i].re;
-                im[i] = in64[i].im;
-            }
-            fft_soa_stages_inplace(re.data(), im.data(), n, w64.data());
-            Array<c64> soa_out(n);
-            for (usize i = 0; i < n; ++i) {
-                soa_out[i] = c64(re[i], im[i]);
-            }
-            TEST_CHECK(max_abs_diff_c64(soa_out, ref_fwd64) < 1e-11);
-        }
+            auto p64 = FftPlan1D::create(n);
+            TEST_CHECK(p64.is_ok() && p64->is_power_of_two() && p64->is_smooth());
+            Array<c64> b64 = in64.clone();
+            p64->exec_inplace(b64, FftDirection::Forward, FftNormalization::None);
+            TEST_CHECK(max_abs_diff_c64(b64, ref_fwd64) < 1e-11);
+            p64->exec_inplace(b64, FftDirection::Inverse, FftNormalization::Backward);
+            TEST_CHECK(max_abs_diff_c64(b64, in64) < 1e-11);
 
-        auto check_kernel32 = [&](void (*fn)(c32*, usize, const c32*) noexcept) {
-            Array<c32> b = in32.clone();
-            fn(b.data(), n, w32.data());
-            TEST_CHECK(max_abs_diff_c32_vs_c64(b, ref_fwd32) < tol32);
-        };
-        check_kernel32(&fft_radix2_inplace);
-        check_kernel32(&fft_radix4_inplace);
-        check_kernel32(&fft_stockham_inplace);
-        check_kernel32(&fft_radix2_soa_inplace);
-        check_kernel32(&fft_radix4_soa_inplace);
-
-        {
-            Array<f32> re(n), im(n);
-            for (usize i = 0; i < n; ++i) {
-                re[i] = in32[i].re;
-                im[i] = in32[i].im;
-            }
-            fft_soa_stages_inplace(re.data(), im.data(), n, w32.data());
-            Array<c32> soa_out(n);
-            for (usize i = 0; i < n; ++i) {
-                soa_out[i] = c32(re[i], im[i]);
-            }
-            TEST_CHECK(max_abs_diff_c32_vs_c64(soa_out, ref_fwd32) < tol32);
+            auto p32 = FftPlan1DF32::create(n);
+            TEST_CHECK(p32.is_ok() && p32->is_power_of_two() && p32->is_smooth());
+            Array<c32> b32 = in32.clone();
+            p32->exec_inplace(b32, FftDirection::Forward, FftNormalization::None);
+            TEST_CHECK(max_abs_diff_c32_vs_c64(b32, ref_fwd32) < tol32);
+            p32->exec_inplace(b32, FftDirection::Inverse, FftNormalization::Backward);
+            TEST_CHECK(max_abs_diff_c32(b32, in32) < 1e-5);
         }
     }
 
-    // Large threshold check: N = 16384 exercises Radix-4 SoA dispatcher in both f64 and f32
+    // Large threshold check: N = 16384 exercises multi-stage Stockham SoA dispatcher in both f64 and f32
     {
         const usize n = 16384;
         Array<c64> x64(n);
@@ -316,13 +279,11 @@ void test_power_of_two_and_low_level_kernels() {
         }
 
         Array<c64> a64 = x64.clone();
-        Array<c64> b64 = x64.clone();
-        Array<c64> w64(n >> 1);
-        fill_twiddles_f64(w64, n, FftDirection::Forward);
-        fft_radix2_inplace(a64.data(), n, w64.data());
-        fft_stockham_inplace(b64.data(), n, w64.data());
-        TEST_CHECK(max_abs_diff_c64(a64, b64) < 1e-10);
-        ifft_1d_inplace(a64);
+        Array<c64> b64(n);
+        fft_1d_inplace(a64, FftNormalization::Ortho);
+        fft_1d(x64, b64, FftNormalization::Ortho);
+        TEST_CHECK(max_abs_diff_c64(a64, b64) < 1e-12);
+        ifft_1d_inplace(a64, FftNormalization::Ortho);
         TEST_CHECK(max_abs_diff_c64(a64, x64) < 1e-11);
 
         Array<c32> a32 = x32.clone();
@@ -946,6 +907,39 @@ void test_2d_transforms_shifts_and_aliasing() {
         fft_batch(sep_in, sep_out, layout, FftDirection::Forward);
         fft_batch(ArrayRef<c64>(shared.data(), batch * in_len), MutArrayRef<c64>(shared), layout, FftDirection::Forward);
         TEST_CHECK(max_abs_diff_c64(shared, sep_out) < 1e-12);
+    }
+
+    // 4. Raw-byte-buffer aliasing in `rfft_batch` & `irfft_batch` (`T*` and `Complex<T>*` sharing memory!)
+    {
+        for (usize n : {usize{12}, usize{15}}) {
+            const usize batch = 4;
+            const usize half_bins = rfft_spectrum_len(n);
+            const usize raw_bytes = batch * half_bins * sizeof(c64);
+            alignas(64) u8 raw_buf[4 * 9 * sizeof(c64)]{};
+            TEST_CHECK(raw_bytes <= sizeof(raw_buf));
+
+            Array<f64> sep_real(batch * n);
+            auto* aliased_real = reinterpret_cast<f64*>(raw_buf);
+            auto* aliased_half = reinterpret_cast<c64*>(raw_buf);
+            for (usize i = 0; i < batch * n; ++i) {
+                const f64 v = rng.next_f64();
+                sep_real[i] = v;
+                aliased_real[i] = v;
+            }
+
+            const FftBatchLayout rfft_l = FftBatchLayout::contiguous(batch, n, n, half_bins);
+            const FftBatchLayout irfft_l = FftBatchLayout::contiguous(batch, half_bins, n, n);
+
+            Array<c64> sep_half(batch * half_bins);
+            rfft_batch(sep_real, sep_half, rfft_l);
+            rfft_batch(ArrayRef<f64>(aliased_real, batch * n),
+                       MutArrayRef<c64>(aliased_half, batch * half_bins), rfft_l);
+            TEST_CHECK(max_abs_diff_c64(ArrayRef<c64>(aliased_half, batch * half_bins), sep_half) < 1e-12);
+
+            irfft_batch(ArrayRef<c64>(aliased_half, batch * half_bins),
+                        MutArrayRef<f64>(aliased_real, batch * n), irfft_l);
+            TEST_CHECK(max_abs_diff_f64(ArrayRef<f64>(aliased_real, batch * n), sep_real) < 1e-11);
+        }
     }
 }
 

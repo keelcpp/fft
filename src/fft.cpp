@@ -52,138 +52,7 @@ void* cache_sys_realloc(void* ctx, void* ptr, usize old_size, usize new_size, us
 Allocator g_cache_allocator{cache_sys_alloc, cache_sys_realloc, cache_sys_free, nullptr};
 
 // ============================================================================
-// Type-Dispatched Backend Bridges (`f64` & `f32`)
-// ============================================================================
-
-template <typename T>
-inline void call_small_codelet(const Complex<T>* src, Complex<T>* dst, usize n, FftDirection dir, T scale) noexcept {
-    if constexpr (IsSame<T, f64>) {
-        detail::fft_small_codelet_f64(src, dst, n, dir, scale);
-    } else {
-        detail::fft_small_codelet_f32(src, dst, n, dir, scale);
-    }
-}
-
-template <typename T>
-inline void call_stockham_aos(const Complex<T>* src, Complex<T>* dst,
-                              const detail::StockhamStage* stages, usize stage_count,
-                              const T* tw_re, const T* tw_im,
-                              T* scratch_base, usize skew_stride,
-                              FftDirection dir, T scale) noexcept {
-    if constexpr (IsSame<T, f64>) {
-        detail::stockham_exec_aos_f64(src, dst, stages, stage_count, tw_re, tw_im, scratch_base, skew_stride, dir, scale);
-    } else {
-        detail::stockham_exec_aos_f32(src, dst, stages, stage_count, tw_re, tw_im, scratch_base, skew_stride, dir, scale);
-    }
-}
-
-template <typename T>
-inline void call_stockham_aos_to_soa(const Complex<T>* src, T* dst_re, T* dst_im,
-                                     const detail::StockhamStage* stages, usize stage_count,
-                                     const T* tw_re, const T* tw_im,
-                                     T* tmp_re, T* tmp_im, FftDirection dir) noexcept {
-    if constexpr (IsSame<T, f64>) {
-        detail::stockham_exec_aos_to_soa_f64(src, dst_re, dst_im, stages, stage_count, tw_re, tw_im, tmp_re, tmp_im, dir);
-    } else {
-        detail::stockham_exec_aos_to_soa_f32(src, dst_re, dst_im, stages, stage_count, tw_re, tw_im, tmp_re, tmp_im, dir);
-    }
-}
-
-template <typename T>
-inline void call_stockham_soa_to_aos(T* src_re, T* src_im, Complex<T>* dst,
-                                     const detail::StockhamStage* stages, usize stage_count,
-                                     const T* tw_re, const T* tw_im,
-                                     T* tmp_re, T* tmp_im, FftDirection dir, T scale) noexcept {
-    if constexpr (IsSame<T, f64>) {
-        detail::stockham_exec_soa_to_aos_f64(src_re, src_im, dst, stages, stage_count, tw_re, tw_im, tmp_re, tmp_im, dir, scale);
-    } else {
-        detail::stockham_exec_soa_to_aos_f32(src_re, src_im, dst, stages, stage_count, tw_re, tw_im, tmp_re, tmp_im, dir, scale);
-    }
-}
-
-template <typename T>
-inline void call_stockham_soa(T* io_re, T* io_im,
-                              const detail::StockhamStage* stages, usize stage_count,
-                              const T* tw_re, const T* tw_im,
-                              T* tmp_re, T* tmp_im, FftDirection dir) noexcept {
-    if constexpr (IsSame<T, f64>) {
-        detail::stockham_exec_soa_f64(io_re, io_im, stages, stage_count, tw_re, tw_im, tmp_re, tmp_im, dir);
-    } else {
-        detail::stockham_exec_soa_f32(io_re, io_im, stages, stage_count, tw_re, tw_im, tmp_re, tmp_im, dir);
-    }
-}
-
-template <typename T>
-inline void call_bluestein_pre(const Complex<T>* src, usize src_len, usize conv_m,
-                               const T* cr, const T* ci, FftDirection dir, T* ur, T* ui) noexcept {
-    if constexpr (IsSame<T, f64>) {
-        detail::bluestein_pre_chirp_f64(src, src_len, conv_m, cr, ci, dir, ur, ui);
-    } else {
-        detail::bluestein_pre_chirp_f32(src, src_len, conv_m, cr, ci, dir, ur, ui);
-    }
-}
-
-template <typename T>
-inline void call_bluestein_pre_soa(const T* sr, const T* si, usize n, usize conv_m,
-                                   const T* cr, const T* ci, FftDirection dir, T* ur, T* ui) noexcept {
-    if constexpr (IsSame<T, f64>) {
-        detail::bluestein_pre_chirp_soa_f64(sr, si, n, conv_m, cr, ci, dir, ur, ui);
-    } else {
-        detail::bluestein_pre_chirp_soa_f32(sr, si, n, conv_m, cr, ci, dir, ur, ui);
-    }
-}
-
-template <typename T>
-inline void call_bluestein_mul(T* ur, T* ui, const T* vr, const T* vi, usize conv_m, FftDirection dir) noexcept {
-    if constexpr (IsSame<T, f64>) {
-        detail::bluestein_pointwise_mul_f64(ur, ui, vr, vi, conv_m, dir);
-    } else {
-        detail::bluestein_pointwise_mul_f32(ur, ui, vr, vi, conv_m, dir);
-    }
-}
-
-template <typename T>
-inline void call_bluestein_post(const T* ur, const T* ui, usize n,
-                                const T* cr, const T* ci, FftDirection dir, T scale, Complex<T>* dst) noexcept {
-    if constexpr (IsSame<T, f64>) {
-        detail::bluestein_post_chirp_f64(ur, ui, n, cr, ci, dir, scale, dst);
-    } else {
-        detail::bluestein_post_chirp_f32(ur, ui, n, cr, ci, dir, scale, dst);
-    }
-}
-
-template <typename T>
-inline void call_bluestein_post_soa(const T* ur, const T* ui, usize n,
-                                    const T* cr, const T* ci, FftDirection dir, T scale, T* dr, T* di) noexcept {
-    if constexpr (IsSame<T, f64>) {
-        detail::bluestein_post_chirp_soa_f64(ur, ui, n, cr, ci, dir, scale, dr, di);
-    } else {
-        detail::bluestein_post_chirp_soa_f32(ur, ui, n, cr, ci, dir, scale, dr, di);
-    }
-}
-
-template <typename T>
-inline void call_rfft_untwist(const T* zr, const T* zi, usize n,
-                              const T* wr, const T* wi, T scale, Complex<T>* dst, bool full_tail) noexcept {
-    if constexpr (IsSame<T, f64>) {
-        detail::rfft_untwist_f64(zr, zi, n, wr, wi, scale, dst, full_tail);
-    } else {
-        detail::rfft_untwist_f32(zr, zi, n, wr, wi, scale, dst, full_tail);
-    }
-}
-
-template <typename T>
-inline void call_irfft_twist(const Complex<T>* half_src, usize n,
-                             const T* wr, const T* wi, T* zr, T* zi) noexcept {
-    if constexpr (IsSame<T, f64>) {
-        detail::irfft_twist_f64(half_src, n, wr, wi, zr, zi);
-    } else {
-        detail::irfft_twist_f32(half_src, n, wr, wi, zr, zi);
-    }
-}
-
-// ============================================================================
-// Twiddle & Bluestein Table Builders
+// Twiddle Builders, Overflow-Safe Batch Bounds & Aliasing Helpers
 // ============================================================================
 
 template <typename T>
@@ -215,6 +84,60 @@ void populate_stage_twiddles(const detail::StockhamStage* stages, usize stage_co
 template <typename T>
 [[nodiscard]] constexpr bool is_direct_codelet_len(usize n) noexcept {
     return n == 1 || n == 2 || n == 3 || n == 4 || n == 5 || n == 8 || n == 16;
+}
+
+[[nodiscard]] inline bool byte_ranges_overlap(const void* a, usize a_bytes,
+                                              const void* b, usize b_bytes) noexcept {
+    if (a_bytes == 0 || b_bytes == 0) return false;
+    const auto* a_beg = static_cast<const u8*>(a);
+    const auto* b_beg = static_cast<const u8*>(b);
+    return (a_beg < b_beg + b_bytes) && (b_beg < a_beg + a_bytes);
+}
+
+[[nodiscard]] bool compute_max_index(usize outer_count, usize outer_step,
+                                     usize inner_count, usize inner_step,
+                                     usize elem_len, usize elem_stride,
+                                     usize& max_idx_out) noexcept {
+    usize term_o = 0;
+    usize term_i = 0;
+    usize term_k = 0;
+    if (!detail::checked_mul(outer_count - 1, outer_step, term_o)) return false;
+    if (!detail::checked_mul(inner_count - 1, inner_step, term_i)) return false;
+    if (!detail::checked_mul(elem_len - 1, elem_stride, term_k)) return false;
+    usize sum_oi = 0;
+    if (!detail::checked_add(term_o, term_i, sum_oi)) return false;
+    return detail::checked_add(sum_oi, term_k, max_idx_out);
+}
+
+[[nodiscard]] bool validate_batch_bounds(usize src_size, usize dst_size,
+                                         const FftBatchLayout& layout,
+                                         usize expected_in_len,
+                                         usize expected_out_len) noexcept {
+    if (layout.outer_count == 0 || layout.inner_count == 0) {
+        return true;
+    }
+    if (layout.elem_stride == 0 || layout.effective_dst_stride() == 0) {
+        return false;
+    }
+    if (expected_in_len > 0) {
+        usize max_src = 0;
+        if (!compute_max_index(layout.outer_count, layout.outer_src_step,
+                               layout.inner_count, layout.inner_step,
+                               expected_in_len, layout.elem_stride, max_src)) {
+            return false;
+        }
+        if (max_src >= src_size) return false;
+    }
+    if (expected_out_len > 0) {
+        usize max_dst = 0;
+        if (!compute_max_index(layout.outer_count, layout.outer_dst_step,
+                               layout.inner_count, layout.inner_step,
+                               expected_out_len, layout.effective_dst_stride(), max_dst)) {
+            return false;
+        }
+        if (max_dst >= dst_size) return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -268,6 +191,125 @@ struct FftPlan1DT<T>::Impl {
         }
     }
 
+    [[nodiscard]] static Impl* build(usize len, Allocator* a, bool build_even_rfft) {
+        void* mem = a->alloc_bytes(sizeof(Impl), alignof(Impl));
+        Impl* impl = ::new (mem) Impl(a);
+        impl->n = len;
+        impl->pow2 = detail::is_pow2(len);
+        impl->codelet = is_direct_codelet_len<T>(len);
+
+        usize total_tw = 0;
+        if (len == 1) {
+            impl->algo = FftAlgorithm::Trivial;
+        } else if (detail::build_stockham_stages(len, impl->stages, impl->stage_count, total_tw)) {
+            impl->algo = FftAlgorithm::Stockham;
+            if (total_tw > 0) {
+                impl->tw_re.resize(total_tw);
+                impl->tw_im.resize(total_tw);
+                populate_stage_twiddles(impl->stages, impl->stage_count, impl->tw_re.data(), impl->tw_im.data());
+            }
+        } else {
+            impl->algo = FftAlgorithm::Bluestein;
+            impl->codelet = false;
+            const usize cm = detail::next_smooth_235_mul4(2 * len - 1);
+            impl->conv_m = cm;
+
+            usize conv_tw = 0;
+            const bool ok = detail::build_stockham_stages(cm, impl->conv_stages, impl->conv_stage_count, conv_tw);
+            KEEL_ASSERT(ok);
+            (void)ok;
+            if (conv_tw > 0) {
+                impl->conv_tw_re.resize(conv_tw);
+                impl->conv_tw_im.resize(conv_tw);
+                populate_stage_twiddles(impl->conv_stages, impl->conv_stage_count,
+                                        impl->conv_tw_re.data(), impl->conv_tw_im.data());
+            }
+
+            // Exact `u64` modular phase `(k * k) % (2 * n)` prevents precision loss at large `n`!
+            impl->chirp_re.resize(len);
+            impl->chirp_im.resize(len);
+            const u64 mod = 2 * as<u64>(len);
+            const f64 pi_over_n = kPi / as<f64>(len);
+            for (usize k = 0; k < len; ++k) {
+                const u64 kk = (as<u64>(k) * as<u64>(k)) % mod;
+                const f64 angle = pi_over_n * as<f64>(kk);
+                impl->chirp_re[k] = as<T>(keel::cos(angle));
+                impl->chirp_im[k] = as<T>(keel::sin(angle));
+            }
+
+            // Build symmetric convolution kernel `v` and forward-transform into `(vf_re, vf_im)`
+            impl->vf_re.resize(cm, T(0));
+            impl->vf_im.resize(cm, T(0));
+            impl->vf_re[0] = impl->chirp_re[0];
+            impl->vf_im[0] = impl->chirp_im[0];
+            for (usize k = 1; k < len; ++k) {
+                impl->vf_re[k] = impl->chirp_re[k];
+                impl->vf_im[k] = impl->chirp_im[k];
+                impl->vf_re[cm - k] = impl->chirp_re[k];
+                impl->vf_im[cm - k] = impl->chirp_im[k];
+            }
+
+            ArenaTemp temp = keel::get_scratch(a);
+            const usize skew = detail::soa_skew_stride<T>(cm);
+            MutArrayRef<T> tmp = temp.alloc_slice<T>(2 * skew, 64);
+            detail::stockham_exec_soa(impl->vf_re.data(), impl->vf_im.data(),
+                                      impl->conv_stages, impl->conv_stage_count,
+                                      impl->conv_tw_re.data(), impl->conv_tw_im.data(),
+                                      tmp.data(), tmp.data() + skew, FftDirection::Forward);
+        }
+
+        if (build_even_rfft && len >= 2 && (len & 1) == 0) {
+            const usize half = len >> 1;
+            impl->half_impl = build(half, a, false);
+            const usize w_count = (half >> 1) + 1;
+            impl->rfft_w_re.resize(w_count);
+            impl->rfft_w_im.resize(w_count);
+            impl->rfft_w_re[0] = T(1);
+            impl->rfft_w_im[0] = T(0);
+            const f64 step_angle = -2.0 * kPi / as<f64>(len);
+            for (usize k = 1; k < w_count; ++k) {
+                const f64 theta = step_angle * as<f64>(k);
+                impl->rfft_w_re[k] = as<T>(keel::cos(theta));
+                impl->rfft_w_im[k] = as<T>(keel::sin(theta));
+            }
+        }
+
+        impl->compute_scratch_budget();
+        return impl;
+    }
+
+    [[nodiscard]] static Impl* clone(const Impl* src, Allocator* a) {
+        if (!src) return nullptr;
+        void* mem = a->alloc_bytes(sizeof(Impl), alignof(Impl));
+        Impl* dst = ::new (mem) Impl(a);
+        dst->n = src->n;
+        dst->algo = src->algo;
+        dst->pow2 = src->pow2;
+        dst->codelet = src->codelet;
+        dst->stage_count = src->stage_count;
+        for (usize i = 0; i < src->stage_count; ++i) dst->stages[i] = src->stages[i];
+        dst->tw_re = src->tw_re.clone(a);
+        dst->tw_im = src->tw_im.clone(a);
+
+        dst->conv_m = src->conv_m;
+        dst->conv_stage_count = src->conv_stage_count;
+        for (usize i = 0; i < src->conv_stage_count; ++i) dst->conv_stages[i] = src->conv_stages[i];
+        dst->conv_tw_re = src->conv_tw_re.clone(a);
+        dst->conv_tw_im = src->conv_tw_im.clone(a);
+        dst->chirp_re = src->chirp_re.clone(a);
+        dst->chirp_im = src->chirp_im.clone(a);
+        dst->vf_re = src->vf_re.clone(a);
+        dst->vf_im = src->vf_im.clone(a);
+
+        if (src->half_impl != nullptr) {
+            dst->half_impl = clone(src->half_impl, a);
+        }
+        dst->rfft_w_re = src->rfft_w_re.clone(a);
+        dst->rfft_w_im = src->rfft_w_im.clone(a);
+        dst->max_scratch_bytes = src->max_scratch_bytes;
+        return dst;
+    }
+
     [[nodiscard]] usize c2c_aos_scratch_bytes() const noexcept {
         const usize pad_src_bytes = n * sizeof(Complex<T>) + 128;
         if (codelet) {
@@ -314,14 +356,14 @@ struct FftPlan1DT<T>::Impl {
             T* tmp_re = u_re + 2 * skew;
             T* tmp_im = u_re + 3 * skew;
 
-            call_bluestein_pre(src, use_len, conv_m, chirp_re.data(), chirp_im.data(), dir, u_re, u_im);
-            call_stockham_soa(u_re, u_im, conv_stages, conv_stage_count,
-                              conv_tw_re.data(), conv_tw_im.data(), tmp_re, tmp_im, FftDirection::Forward);
-            call_bluestein_mul(u_re, u_im, vf_re.data(), vf_im.data(), conv_m, dir);
-            call_stockham_soa(u_re, u_im, conv_stages, conv_stage_count,
-                              conv_tw_re.data(), conv_tw_im.data(), tmp_re, tmp_im, FftDirection::Inverse);
+            detail::bluestein_pre_chirp(src, use_len, conv_m, chirp_re.data(), chirp_im.data(), dir, u_re, u_im);
+            detail::stockham_exec_soa(u_re, u_im, conv_stages, conv_stage_count,
+                                      conv_tw_re.data(), conv_tw_im.data(), tmp_re, tmp_im, FftDirection::Forward);
+            detail::bluestein_pointwise_mul(u_re, u_im, vf_re.data(), vf_im.data(), conv_m, dir);
+            detail::stockham_exec_soa(u_re, u_im, conv_stages, conv_stage_count,
+                                      conv_tw_re.data(), conv_tw_im.data(), tmp_re, tmp_im, FftDirection::Inverse);
             const T combined_scale = scale / as<T>(conv_m);
-            call_bluestein_post(u_re, u_im, n, chirp_re.data(), chirp_im.data(), dir, combined_scale, dst);
+            detail::bluestein_post_chirp(u_re, u_im, n, chirp_re.data(), chirp_im.data(), dir, combined_scale, dst);
             return;
         }
 
@@ -337,14 +379,14 @@ struct FftPlan1DT<T>::Impl {
         }
 
         if (codelet) {
-            call_small_codelet(eff_src, dst, n, dir, scale);
+            detail::fft_small_codelet(eff_src, dst, n, dir, scale);
             return;
         }
 
         const usize skew = detail::soa_skew_stride<T>(n);
         MutArrayRef<T> work = temp.alloc_slice<T>(4 * skew, 64);
-        call_stockham_aos(eff_src, dst, stages, stage_count, tw_re.data(), tw_im.data(),
-                          work.data(), skew, dir, scale);
+        detail::stockham_exec_aos(eff_src, dst, stages, stage_count, tw_re.data(), tw_im.data(),
+                                  work.data(), skew, dir, scale);
     }
 
     void exec_aos_to_soa(const Complex<T>* src, T* dst_re, T* dst_im,
@@ -358,27 +400,28 @@ struct FftPlan1DT<T>::Impl {
             T* tmp_re = u_re + 2 * skew;
             T* tmp_im = u_re + 3 * skew;
 
-            call_bluestein_pre(src, n, conv_m, chirp_re.data(), chirp_im.data(), dir, u_re, u_im);
-            call_stockham_soa(u_re, u_im, conv_stages, conv_stage_count,
-                              conv_tw_re.data(), conv_tw_im.data(), tmp_re, tmp_im, FftDirection::Forward);
-            call_bluestein_mul(u_re, u_im, vf_re.data(), vf_im.data(), conv_m, dir);
-            call_stockham_soa(u_re, u_im, conv_stages, conv_stage_count,
-                              conv_tw_re.data(), conv_tw_im.data(), tmp_re, tmp_im, FftDirection::Inverse);
-            call_bluestein_post_soa(u_re, u_im, n, chirp_re.data(), chirp_im.data(),
-                                    dir, T(1) / as<T>(conv_m), dst_re, dst_im);
+            detail::bluestein_pre_chirp(src, n, conv_m, chirp_re.data(), chirp_im.data(), dir, u_re, u_im);
+            detail::stockham_exec_soa(u_re, u_im, conv_stages, conv_stage_count,
+                                      conv_tw_re.data(), conv_tw_im.data(), tmp_re, tmp_im, FftDirection::Forward);
+            detail::bluestein_pointwise_mul(u_re, u_im, vf_re.data(), vf_im.data(), conv_m, dir);
+            detail::stockham_exec_soa(u_re, u_im, conv_stages, conv_stage_count,
+                                      conv_tw_re.data(), conv_tw_im.data(), tmp_re, tmp_im, FftDirection::Inverse);
+            detail::bluestein_post_chirp_soa(u_re, u_im, n, chirp_re.data(), chirp_im.data(),
+                                             dir, T(1) / as<T>(conv_m), dst_re, dst_im);
             return;
         }
 
         if (stage_count <= 1) {
-            call_stockham_aos_to_soa<T>(src, dst_re, dst_im, stages, stage_count,
-                                        tw_re.data(), tw_im.data(), nullptr, nullptr, dir);
+            detail::stockham_exec_aos_to_soa(src, dst_re, dst_im, stages, stage_count,
+                                             tw_re.data(), tw_im.data(),
+                                             static_cast<T*>(nullptr), static_cast<T*>(nullptr), dir);
             return;
         }
         ArenaTemp temp = scratch.begin_temp();
         const usize skew = detail::soa_skew_stride<T>(n);
         MutArrayRef<T> tmp = temp.alloc_slice<T>(2 * skew, 64);
-        call_stockham_aos_to_soa(src, dst_re, dst_im, stages, stage_count,
-                                 tw_re.data(), tw_im.data(), tmp.data(), tmp.data() + skew, dir);
+        detail::stockham_exec_aos_to_soa(src, dst_re, dst_im, stages, stage_count,
+                                         tw_re.data(), tw_im.data(), tmp.data(), tmp.data() + skew, dir);
     }
 
     void exec_soa_to_aos(T* src_re, T* src_im, Complex<T>* dst,
@@ -392,27 +435,28 @@ struct FftPlan1DT<T>::Impl {
             T* tmp_re = u_re + 2 * skew;
             T* tmp_im = u_re + 3 * skew;
 
-            call_bluestein_pre_soa(src_re, src_im, n, conv_m, chirp_re.data(), chirp_im.data(), dir, u_re, u_im);
-            call_stockham_soa(u_re, u_im, conv_stages, conv_stage_count,
-                              conv_tw_re.data(), conv_tw_im.data(), tmp_re, tmp_im, FftDirection::Forward);
-            call_bluestein_mul(u_re, u_im, vf_re.data(), vf_im.data(), conv_m, dir);
-            call_stockham_soa(u_re, u_im, conv_stages, conv_stage_count,
-                              conv_tw_re.data(), conv_tw_im.data(), tmp_re, tmp_im, FftDirection::Inverse);
-            call_bluestein_post(u_re, u_im, n, chirp_re.data(), chirp_im.data(),
-                                dir, scale / as<T>(conv_m), dst);
+            detail::bluestein_pre_chirp_soa(src_re, src_im, n, conv_m, chirp_re.data(), chirp_im.data(), dir, u_re, u_im);
+            detail::stockham_exec_soa(u_re, u_im, conv_stages, conv_stage_count,
+                                      conv_tw_re.data(), conv_tw_im.data(), tmp_re, tmp_im, FftDirection::Forward);
+            detail::bluestein_pointwise_mul(u_re, u_im, vf_re.data(), vf_im.data(), conv_m, dir);
+            detail::stockham_exec_soa(u_re, u_im, conv_stages, conv_stage_count,
+                                      conv_tw_re.data(), conv_tw_im.data(), tmp_re, tmp_im, FftDirection::Inverse);
+            detail::bluestein_post_chirp(u_re, u_im, n, chirp_re.data(), chirp_im.data(),
+                                         dir, scale / as<T>(conv_m), dst);
             return;
         }
 
         if (stage_count <= 1) {
-            call_stockham_soa_to_aos<T>(src_re, src_im, dst, stages, stage_count,
-                                        tw_re.data(), tw_im.data(), nullptr, nullptr, dir, scale);
+            detail::stockham_exec_soa_to_aos(src_re, src_im, dst, stages, stage_count,
+                                             tw_re.data(), tw_im.data(),
+                                             static_cast<T*>(nullptr), static_cast<T*>(nullptr), dir, scale);
             return;
         }
         ArenaTemp temp = scratch.begin_temp();
         const usize skew = detail::soa_skew_stride<T>(n);
         MutArrayRef<T> tmp = temp.alloc_slice<T>(2 * skew, 64);
-        call_stockham_soa_to_aos(src_re, src_im, dst, stages, stage_count,
-                                 tw_re.data(), tw_im.data(), tmp.data(), tmp.data() + skew, dir, scale);
+        detail::stockham_exec_soa_to_aos(src_re, src_im, dst, stages, stage_count,
+                                         tw_re.data(), tw_im.data(), tmp.data(), tmp.data() + skew, dir, scale);
     }
 
     void exec_rfft_core(ArrayRef<T> real_src, Complex<T>* dst, bool full_complex_tail,
@@ -446,7 +490,7 @@ struct FftPlan1DT<T>::Impl {
 
             half_impl->exec_aos_to_soa(reinterpret_cast<const Complex<T>*>(eff_real),
                                        z_re, z_im, FftDirection::Forward, scratch);
-            call_rfft_untwist(z_re, z_im, n, rfft_w_re.data(), rfft_w_im.data(), scale, dst, full_complex_tail);
+            detail::rfft_untwist(z_re, z_im, n, rfft_w_re.data(), rfft_w_im.data(), scale, dst, full_complex_tail);
             return;
         }
 
@@ -494,7 +538,7 @@ struct FftPlan1DT<T>::Impl {
             T* z_re = z.data();
             T* z_im = z_re + skew;
 
-            call_irfft_twist(half_src.data(), n, rfft_w_re.data(), rfft_w_im.data(), z_re, z_im);
+            detail::irfft_twist(half_src.data(), n, rfft_w_re.data(), rfft_w_im.data(), z_re, z_im);
             // Unnormalized K-point IDFT yields `(n / 2) * x`, which is half of the unnormalized N-point IDFT `n * x`.
             half_impl->exec_soa_to_aos(z_re, z_im, reinterpret_cast<Complex<T>*>(real_dst.data()),
                                        FftDirection::Inverse, T(2) * scale, scratch);
@@ -515,359 +559,198 @@ struct FftPlan1DT<T>::Impl {
             real_dst[i] = cout[i].re;
         }
     }
+
+    void exec_batch_c2c(ArrayRef<Complex<T>> src, MutArrayRef<Complex<T>> dst,
+                        const FftBatchLayout& layout,
+                        FftDirection dir, FftNormalization norm, Arena& scratch) const noexcept {
+        KEEL_ASSERT(layout.effective_fft_len() == n);
+        const bool valid = validate_batch_bounds(src.size(), dst.size(), layout, layout.input_len, n);
+        KEEL_ASSERT(valid);
+        if (!valid || layout.outer_count == 0 || layout.inner_count == 0) return;
+
+        const T scale = detail::compute_norm_scale<T>(n, dir, norm);
+        const usize src_stride = layout.elem_stride;
+        const usize dst_stride = layout.effective_dst_stride();
+        const usize use_len = (layout.input_len < n) ? layout.input_len : n;
+
+        ArenaTemp temp = scratch.begin_temp();
+        const Complex<T>* src_base = src.data();
+
+        // If `src` and `dst` overlap and slice geometry changes (`outer_dst_step != outer_src_step` or strides differ),
+        // snapshot `src` into scratch first so slice `o` never clobbers unread slice `o + 1`!
+        const bool buffers_overlap = byte_ranges_overlap(src.data(), src.size() * sizeof(Complex<T>),
+                                                         dst.data(), dst.size() * sizeof(Complex<T>));
+        const bool exact_inplace_geometry = (src.data() == dst.data()) &&
+                                            (layout.outer_src_step == layout.outer_dst_step) &&
+                                            (src_stride == dst_stride) &&
+                                            (layout.input_len == n);
+        if (buffers_overlap && !exact_inplace_geometry) {
+            MutArrayRef<Complex<T>> snap = temp.alloc_slice<Complex<T>>(src.size(), 64);
+            mem_copy(snap.data(), src.data(), src.size() * sizeof(Complex<T>));
+            src_base = snap.data();
+        }
+
+        // Fast path: contiguous unit-stride slices (`src_stride == 1 && dst_stride == 1`) — ZERO slice_buf copies!
+        if (src_stride == 1 && dst_stride == 1) {
+            for (usize o = 0; o < layout.outer_count; ++o) {
+                const usize ob_src = o * layout.outer_src_step;
+                const usize ob_dst = o * layout.outer_dst_step;
+                for (usize i = 0; i < layout.inner_count; ++i) {
+                    const usize off_s = ob_src + i * layout.inner_step;
+                    const usize off_d = ob_dst + i * layout.inner_step;
+                    exec_c2c_exact_or_padded(src_base + off_s, use_len, dst.data() + off_d, dir, scale, scratch);
+                }
+            }
+            return;
+        }
+
+        // General strided slice gather -> transform -> scatter
+        MutArrayRef<Complex<T>> s_in = temp.alloc_slice<Complex<T>>(n, 64);
+        MutArrayRef<Complex<T>> s_out = temp.alloc_slice<Complex<T>>(n, 64);
+        for (usize o = 0; o < layout.outer_count; ++o) {
+            const usize ob_src = o * layout.outer_src_step;
+            const usize ob_dst = o * layout.outer_dst_step;
+            for (usize i = 0; i < layout.inner_count; ++i) {
+                const Complex<T>* sp = src_base + ob_src + i * layout.inner_step;
+                Complex<T>* dp = dst.data() + ob_dst + i * layout.inner_step;
+                for (usize k = 0; k < use_len; ++k) {
+                    s_in[k] = sp[k * src_stride];
+                }
+                if (use_len < n) {
+                    mem_zero(s_in.data() + use_len, (n - use_len) * sizeof(Complex<T>));
+                }
+                exec_c2c_exact_or_padded(s_in.data(), n, s_out.data(), dir, scale, scratch);
+                for (usize k = 0; k < n; ++k) {
+                    dp[k * dst_stride] = s_out[k];
+                }
+            }
+        }
+    }
+
+    void exec_batch_r2c(ArrayRef<T> src, MutArrayRef<Complex<T>> dst,
+                        const FftBatchLayout& layout, bool full_complex_out,
+                        FftNormalization norm, Arena& scratch) const noexcept {
+        const usize out_len = full_complex_out ? n : (n / 2 + 1);
+        KEEL_ASSERT(layout.effective_fft_len() == n);
+        const bool valid = validate_batch_bounds(src.size(), dst.size(), layout, layout.input_len, out_len);
+        KEEL_ASSERT(valid);
+        if (!valid || layout.outer_count == 0 || layout.inner_count == 0) return;
+
+        const usize src_stride = layout.elem_stride;
+        const usize dst_stride = layout.effective_dst_stride();
+        const usize use_len = (layout.input_len < n) ? layout.input_len : n;
+
+        ArenaTemp temp = scratch.begin_temp();
+        const T* src_base = src.data();
+
+        // Guard raw-byte-buffer aliasing (`T*` and `Complex<T>*` sharing memory via `reinterpret_cast`)
+        if (byte_ranges_overlap(src.data(), src.size() * sizeof(T),
+                                dst.data(), dst.size() * sizeof(Complex<T>))) {
+            MutArrayRef<T> snap = temp.alloc_slice<T>(src.size(), 64);
+            mem_copy(snap.data(), src.data(), src.size() * sizeof(T));
+            src_base = snap.data();
+        }
+
+        if (src_stride == 1 && dst_stride == 1) {
+            for (usize o = 0; o < layout.outer_count; ++o) {
+                const usize ob_src = o * layout.outer_src_step;
+                const usize ob_dst = o * layout.outer_dst_step;
+                for (usize i = 0; i < layout.inner_count; ++i) {
+                    const T* sp = src_base + ob_src + i * layout.inner_step;
+                    Complex<T>* dp = dst.data() + ob_dst + i * layout.inner_step;
+                    exec_rfft_core(ArrayRef<T>(sp, use_len), dp, full_complex_out, norm, scratch);
+                }
+            }
+            return;
+        }
+
+        MutArrayRef<T> s_in = temp.alloc_slice<T>(n, 64);
+        MutArrayRef<Complex<T>> s_out = temp.alloc_slice<Complex<T>>(out_len, 64);
+        for (usize o = 0; o < layout.outer_count; ++o) {
+            const usize ob_src = o * layout.outer_src_step;
+            const usize ob_dst = o * layout.outer_dst_step;
+            for (usize i = 0; i < layout.inner_count; ++i) {
+                const T* sp = src_base + ob_src + i * layout.inner_step;
+                Complex<T>* dp = dst.data() + ob_dst + i * layout.inner_step;
+                for (usize k = 0; k < use_len; ++k) s_in[k] = sp[k * src_stride];
+                if (use_len < n) mem_zero(s_in.data() + use_len, (n - use_len) * sizeof(T));
+                exec_rfft_core(s_in, s_out.data(), full_complex_out, norm, scratch);
+                for (usize k = 0; k < out_len; ++k) dp[k * dst_stride] = s_out[k];
+            }
+        }
+    }
+
+    void exec_batch_irfft(ArrayRef<Complex<T>> src, MutArrayRef<T> dst,
+                          const FftBatchLayout& layout, bool symmetric_full_input,
+                          FftNormalization norm, Arena& scratch) const noexcept {
+        const usize half_bins = n / 2 + 1;
+        const usize expected_in = symmetric_full_input ? layout.input_len : half_bins;
+        if (!symmetric_full_input) {
+            KEEL_ASSERT(layout.input_len == half_bins);
+        }
+        const bool valid = validate_batch_bounds(src.size(), dst.size(), layout, expected_in, n);
+        KEEL_ASSERT(valid);
+        if (!valid || layout.outer_count == 0 || layout.inner_count == 0) return;
+
+        const usize src_stride = layout.elem_stride;
+        const usize dst_stride = layout.effective_dst_stride();
+
+        ArenaTemp temp = scratch.begin_temp();
+        const Complex<T>* src_base = src.data();
+
+        // Guard raw-byte-buffer aliasing (`Complex<T>*` and `T*` sharing memory via `reinterpret_cast`)
+        if (byte_ranges_overlap(src.data(), src.size() * sizeof(Complex<T>),
+                                dst.data(), dst.size() * sizeof(T))) {
+            MutArrayRef<Complex<T>> snap = temp.alloc_slice<Complex<T>>(src.size(), 64);
+            mem_copy(snap.data(), src.data(), src.size() * sizeof(Complex<T>));
+            src_base = snap.data();
+        }
+
+        if (!symmetric_full_input && src_stride == 1 && dst_stride == 1) {
+            for (usize o = 0; o < layout.outer_count; ++o) {
+                const usize ob_src = o * layout.outer_src_step;
+                const usize ob_dst = o * layout.outer_dst_step;
+                for (usize i = 0; i < layout.inner_count; ++i) {
+                    const Complex<T>* sp = src_base + ob_src + i * layout.inner_step;
+                    T* dp = dst.data() + ob_dst + i * layout.inner_step;
+                    exec_irfft_core(ArrayRef<Complex<T>>(sp, half_bins), MutArrayRef<T>(dp, n), norm, scratch);
+                }
+            }
+            return;
+        }
+
+        MutArrayRef<Complex<T>> s_half = temp.alloc_slice<Complex<T>>(half_bins, 64);
+        MutArrayRef<T> s_out = temp.alloc_slice<T>(n, 64);
+        const usize use_in = (layout.input_len < half_bins) ? layout.input_len : half_bins;
+
+        for (usize o = 0; o < layout.outer_count; ++o) {
+            const usize ob_src = o * layout.outer_src_step;
+            const usize ob_dst = o * layout.outer_dst_step;
+            for (usize i = 0; i < layout.inner_count; ++i) {
+                const Complex<T>* sp = src_base + ob_src + i * layout.inner_step;
+                T* dp = dst.data() + ob_dst + i * layout.inner_step;
+                for (usize k = 0; k < use_in; ++k) {
+                    s_half[k] = sp[k * src_stride];
+                }
+                for (usize k = use_in; k < half_bins; ++k) {
+                    s_half[k] = Complex<T>(T(0), T(0));
+                }
+                if (symmetric_full_input) {
+                    s_half[0] = Complex<T>(s_half[0].re, T(0));
+                    if ((n & 1) == 0) {
+                        s_half[half_bins - 1] = Complex<T>(s_half[half_bins - 1].re, T(0));
+                    }
+                }
+                exec_irfft_core(s_half, s_out, norm, scratch);
+                for (usize k = 0; k < n; ++k) {
+                    dp[k * dst_stride] = s_out[k];
+                }
+            }
+        }
+    }
 };
 
 namespace {
-
-template <typename T>
-typename FftPlan1DT<T>::Impl* build_plan_impl(usize n, Allocator* alloc, bool build_even_rfft) {
-    using Impl = typename FftPlan1DT<T>::Impl;
-    void* mem = alloc->alloc_bytes(sizeof(Impl), alignof(Impl));
-    Impl* impl = ::new (mem) Impl(alloc);
-    impl->n = n;
-    impl->pow2 = detail::is_pow2(n);
-    impl->codelet = is_direct_codelet_len<T>(n);
-
-    usize total_tw = 0;
-    if (n == 1) {
-        impl->algo = FftAlgorithm::Trivial;
-    } else if (detail::build_stockham_stages(n, impl->stages, impl->stage_count, total_tw)) {
-        impl->algo = FftAlgorithm::Stockham;
-        if (total_tw > 0) {
-            impl->tw_re.resize(total_tw);
-            impl->tw_im.resize(total_tw);
-            populate_stage_twiddles(impl->stages, impl->stage_count, impl->tw_re.data(), impl->tw_im.data());
-        }
-    } else {
-        impl->algo = FftAlgorithm::Bluestein;
-        impl->codelet = false;
-        const usize conv_m = detail::next_smooth_235_mul4(2 * n - 1);
-        impl->conv_m = conv_m;
-
-        usize conv_tw = 0;
-        const bool ok = detail::build_stockham_stages(conv_m, impl->conv_stages, impl->conv_stage_count, conv_tw);
-        KEEL_ASSERT(ok);
-        (void)ok;
-        if (conv_tw > 0) {
-            impl->conv_tw_re.resize(conv_tw);
-            impl->conv_tw_im.resize(conv_tw);
-            populate_stage_twiddles(impl->conv_stages, impl->conv_stage_count,
-                                    impl->conv_tw_re.data(), impl->conv_tw_im.data());
-        }
-
-        // Exact `u64` modular phase `(k * k) % (2 * n)` prevents precision loss at large `n`!
-        impl->chirp_re.resize(n);
-        impl->chirp_im.resize(n);
-        const u64 mod = 2 * as<u64>(n);
-        const f64 pi_over_n = kPi / as<f64>(n);
-        for (usize k = 0; k < n; ++k) {
-            const u64 kk = (as<u64>(k) * as<u64>(k)) % mod;
-            const f64 angle = pi_over_n * as<f64>(kk);
-            impl->chirp_re[k] = as<T>(keel::cos(angle));
-            impl->chirp_im[k] = as<T>(keel::sin(angle));
-        }
-
-        // Build symmetric convolution kernel `v` in scratch and forward-transform into `(vf_re, vf_im)`
-        impl->vf_re.resize(conv_m, T(0));
-        impl->vf_im.resize(conv_m, T(0));
-        impl->vf_re[0] = impl->chirp_re[0];
-        impl->vf_im[0] = impl->chirp_im[0];
-        for (usize k = 1; k < n; ++k) {
-            impl->vf_re[k] = impl->chirp_re[k];
-            impl->vf_im[k] = impl->chirp_im[k];
-            impl->vf_re[conv_m - k] = impl->chirp_re[k];
-            impl->vf_im[conv_m - k] = impl->chirp_im[k];
-        }
-
-        ArenaTemp temp = keel::get_scratch(alloc);
-        const usize skew = detail::soa_skew_stride<T>(conv_m);
-        MutArrayRef<T> tmp = temp.alloc_slice<T>(2 * skew, 64);
-        call_stockham_soa(impl->vf_re.data(), impl->vf_im.data(),
-                          impl->conv_stages, impl->conv_stage_count,
-                          impl->conv_tw_re.data(), impl->conv_tw_im.data(),
-                          tmp.data(), tmp.data() + skew, FftDirection::Forward);
-    }
-
-    if (build_even_rfft && n >= 2 && (n & 1) == 0) {
-        const usize half = n >> 1;
-        impl->half_impl = build_plan_impl<T>(half, alloc, false);
-        const usize w_count = (half >> 1) + 1;
-        impl->rfft_w_re.resize(w_count);
-        impl->rfft_w_im.resize(w_count);
-        impl->rfft_w_re[0] = T(1);
-        impl->rfft_w_im[0] = T(0);
-        const f64 step_angle = -2.0 * kPi / as<f64>(n);
-        for (usize k = 1; k < w_count; ++k) {
-            const f64 theta = step_angle * as<f64>(k);
-            impl->rfft_w_re[k] = as<T>(keel::cos(theta));
-            impl->rfft_w_im[k] = as<T>(keel::sin(theta));
-        }
-    }
-
-    impl->compute_scratch_budget();
-    return impl;
-}
-
-template <typename T>
-typename FftPlan1DT<T>::Impl* clone_plan_impl(const typename FftPlan1DT<T>::Impl* src, Allocator* alloc) {
-    if (!src) return nullptr;
-    using Impl = typename FftPlan1DT<T>::Impl;
-    void* mem = alloc->alloc_bytes(sizeof(Impl), alignof(Impl));
-    Impl* dst = ::new (mem) Impl(alloc);
-    dst->n = src->n;
-    dst->algo = src->algo;
-    dst->pow2 = src->pow2;
-    dst->codelet = src->codelet;
-    dst->stage_count = src->stage_count;
-    for (usize i = 0; i < src->stage_count; ++i) dst->stages[i] = src->stages[i];
-    dst->tw_re = src->tw_re.clone(alloc);
-    dst->tw_im = src->tw_im.clone(alloc);
-
-    dst->conv_m = src->conv_m;
-    dst->conv_stage_count = src->conv_stage_count;
-    for (usize i = 0; i < src->conv_stage_count; ++i) dst->conv_stages[i] = src->conv_stages[i];
-    dst->conv_tw_re = src->conv_tw_re.clone(alloc);
-    dst->conv_tw_im = src->conv_tw_im.clone(alloc);
-    dst->chirp_re = src->chirp_re.clone(alloc);
-    dst->chirp_im = src->chirp_im.clone(alloc);
-    dst->vf_re = src->vf_re.clone(alloc);
-    dst->vf_im = src->vf_im.clone(alloc);
-
-    if (src->half_impl != nullptr) {
-        dst->half_impl = clone_plan_impl<T>(src->half_impl, alloc);
-    }
-    dst->rfft_w_re = src->rfft_w_re.clone(alloc);
-    dst->rfft_w_im = src->rfft_w_im.clone(alloc);
-    dst->max_scratch_bytes = src->max_scratch_bytes;
-    return dst;
-}
-
-// ============================================================================
-// Overflow-Safe Batch Bounds Validation & Execution Helpers
-// ============================================================================
-
-[[nodiscard]] bool compute_max_index(usize outer_count, usize outer_step,
-                                     usize inner_count, usize inner_step,
-                                     usize elem_len, usize elem_stride,
-                                     usize& max_idx_out) noexcept {
-    usize term_o = 0;
-    usize term_i = 0;
-    usize term_k = 0;
-    if (!detail::checked_mul(outer_count - 1, outer_step, term_o)) return false;
-    if (!detail::checked_mul(inner_count - 1, inner_step, term_i)) return false;
-    if (!detail::checked_mul(elem_len - 1, elem_stride, term_k)) return false;
-    usize sum_oi = 0;
-    if (!detail::checked_add(term_o, term_i, sum_oi)) return false;
-    return detail::checked_add(sum_oi, term_k, max_idx_out);
-}
-
-[[nodiscard]] bool validate_batch_bounds(usize src_size, usize dst_size,
-                                         const FftBatchLayout& layout,
-                                         usize expected_in_len,
-                                         usize expected_out_len) noexcept {
-    if (layout.outer_count == 0 || layout.inner_count == 0) {
-        return true;
-    }
-    if (layout.elem_stride == 0 || layout.effective_dst_stride() == 0) {
-        return false;
-    }
-    if (expected_in_len > 0) {
-        usize max_src = 0;
-        if (!compute_max_index(layout.outer_count, layout.outer_src_step,
-                               layout.inner_count, layout.inner_step,
-                               expected_in_len, layout.elem_stride, max_src)) {
-            return false;
-        }
-        if (max_src >= src_size) return false;
-    }
-    if (expected_out_len > 0) {
-        usize max_dst = 0;
-        if (!compute_max_index(layout.outer_count, layout.outer_dst_step,
-                               layout.inner_count, layout.inner_step,
-                               expected_out_len, layout.effective_dst_stride(), max_dst)) {
-            return false;
-        }
-        if (max_dst >= dst_size) return false;
-    }
-    return true;
-}
-
-template <typename T>
-void exec_batch_c2c_impl(const typename FftPlan1DT<T>::Impl& plan,
-                         ArrayRef<Complex<T>> src, MutArrayRef<Complex<T>> dst,
-                         const FftBatchLayout& layout,
-                         FftDirection dir, FftNormalization norm, Arena& scratch) noexcept {
-    const usize n = plan.n;
-    KEEL_ASSERT(layout.effective_fft_len() == n);
-    const bool valid = validate_batch_bounds(src.size(), dst.size(), layout, layout.input_len, n);
-    KEEL_ASSERT(valid);
-    if (!valid || layout.outer_count == 0 || layout.inner_count == 0) return;
-
-    const T scale = detail::compute_norm_scale<T>(n, dir, norm);
-    const usize src_stride = layout.elem_stride;
-    const usize dst_stride = layout.effective_dst_stride();
-    const usize use_len = (layout.input_len < n) ? layout.input_len : n;
-
-    ArenaTemp temp = scratch.begin_temp();
-    const Complex<T>* src_base = src.data();
-
-    // If `src` and `dst` overlap and slice geometry changes (`outer_dst_step != outer_src_step` or strides differ),
-    // snapshot `src` into scratch first so slice `o` never clobbers unread slice `o + 1`!
-    const bool buffers_overlap = (src.data() < dst.data() + dst.size()) && (dst.data() < src.data() + src.size());
-    const bool exact_inplace_geometry = (src.data() == dst.data()) &&
-                                        (layout.outer_src_step == layout.outer_dst_step) &&
-                                        (src_stride == dst_stride) &&
-                                        (layout.input_len == n);
-    if (buffers_overlap && !exact_inplace_geometry) {
-        MutArrayRef<Complex<T>> snap = temp.alloc_slice<Complex<T>>(src.size(), 64);
-        mem_copy(snap.data(), src.data(), src.size() * sizeof(Complex<T>));
-        src_base = snap.data();
-    }
-
-    // Fast path: contiguous unit-stride slices (`src_stride == 1 && dst_stride == 1`) — ZERO slice_buf copies!
-    if (src_stride == 1 && dst_stride == 1) {
-        for (usize o = 0; o < layout.outer_count; ++o) {
-            const usize ob_src = o * layout.outer_src_step;
-            const usize ob_dst = o * layout.outer_dst_step;
-            for (usize i = 0; i < layout.inner_count; ++i) {
-                const usize off_s = ob_src + i * layout.inner_step;
-                const usize off_d = ob_dst + i * layout.inner_step;
-                plan.exec_c2c_exact_or_padded(src_base + off_s, use_len, dst.data() + off_d, dir, scale, scratch);
-            }
-        }
-        return;
-    }
-
-    // General strided slice gather -> transform -> scatter
-    MutArrayRef<Complex<T>> s_in = temp.alloc_slice<Complex<T>>(n, 64);
-    MutArrayRef<Complex<T>> s_out = temp.alloc_slice<Complex<T>>(n, 64);
-    for (usize o = 0; o < layout.outer_count; ++o) {
-        const usize ob_src = o * layout.outer_src_step;
-        const usize ob_dst = o * layout.outer_dst_step;
-        for (usize i = 0; i < layout.inner_count; ++i) {
-            const Complex<T>* sp = src_base + ob_src + i * layout.inner_step;
-            Complex<T>* dp = dst.data() + ob_dst + i * layout.inner_step;
-            for (usize k = 0; k < use_len; ++k) {
-                s_in[k] = sp[k * src_stride];
-            }
-            if (use_len < n) {
-                mem_zero(s_in.data() + use_len, (n - use_len) * sizeof(Complex<T>));
-            }
-            plan.exec_c2c_exact_or_padded(s_in.data(), n, s_out.data(), dir, scale, scratch);
-            for (usize k = 0; k < n; ++k) {
-                dp[k * dst_stride] = s_out[k];
-            }
-        }
-    }
-}
-
-template <typename T>
-void exec_batch_r2c_impl(const typename FftPlan1DT<T>::Impl& plan,
-                         ArrayRef<T> src, MutArrayRef<Complex<T>> dst,
-                         const FftBatchLayout& layout, bool full_complex_out,
-                         FftNormalization norm, Arena& scratch) noexcept {
-    const usize n = plan.n;
-    const usize out_len = full_complex_out ? n : (n / 2 + 1);
-    KEEL_ASSERT(layout.effective_fft_len() == n);
-    const bool valid = validate_batch_bounds(src.size(), dst.size(), layout, layout.input_len, out_len);
-    KEEL_ASSERT(valid);
-    if (!valid || layout.outer_count == 0 || layout.inner_count == 0) return;
-
-    const usize src_stride = layout.elem_stride;
-    const usize dst_stride = layout.effective_dst_stride();
-    const usize use_len = (layout.input_len < n) ? layout.input_len : n;
-
-    if (src_stride == 1 && dst_stride == 1) {
-        for (usize o = 0; o < layout.outer_count; ++o) {
-            const usize ob_src = o * layout.outer_src_step;
-            const usize ob_dst = o * layout.outer_dst_step;
-            for (usize i = 0; i < layout.inner_count; ++i) {
-                const T* sp = src.data() + ob_src + i * layout.inner_step;
-                Complex<T>* dp = dst.data() + ob_dst + i * layout.inner_step;
-                plan.exec_rfft_core(ArrayRef<T>(sp, use_len), dp, full_complex_out, norm, scratch);
-            }
-        }
-        return;
-    }
-
-    ArenaTemp temp = scratch.begin_temp();
-    MutArrayRef<T> s_in = temp.alloc_slice<T>(n, 64);
-    MutArrayRef<Complex<T>> s_out = temp.alloc_slice<Complex<T>>(out_len, 64);
-    for (usize o = 0; o < layout.outer_count; ++o) {
-        const usize ob_src = o * layout.outer_src_step;
-        const usize ob_dst = o * layout.outer_dst_step;
-        for (usize i = 0; i < layout.inner_count; ++i) {
-            const T* sp = src.data() + ob_src + i * layout.inner_step;
-            Complex<T>* dp = dst.data() + ob_dst + i * layout.inner_step;
-            for (usize k = 0; k < use_len; ++k) s_in[k] = sp[k * src_stride];
-            if (use_len < n) mem_zero(s_in.data() + use_len, (n - use_len) * sizeof(T));
-            plan.exec_rfft_core(s_in, s_out.data(), full_complex_out, norm, scratch);
-            for (usize k = 0; k < out_len; ++k) dp[k * dst_stride] = s_out[k];
-        }
-    }
-}
-
-template <typename T>
-void exec_batch_irfft_impl(const typename FftPlan1DT<T>::Impl& plan,
-                           ArrayRef<Complex<T>> src, MutArrayRef<T> dst,
-                           const FftBatchLayout& layout, bool symmetric_full_input,
-                           FftNormalization norm, Arena& scratch) noexcept {
-    const usize n = plan.n;
-    const usize half_bins = n / 2 + 1;
-    const usize expected_in = symmetric_full_input ? layout.input_len : half_bins;
-    if (!symmetric_full_input) {
-        KEEL_ASSERT(layout.input_len == half_bins);
-    }
-    const bool valid = validate_batch_bounds(src.size(), dst.size(), layout, expected_in, n);
-    KEEL_ASSERT(valid);
-    if (!valid || layout.outer_count == 0 || layout.inner_count == 0) return;
-
-    const usize src_stride = layout.elem_stride;
-    const usize dst_stride = layout.effective_dst_stride();
-
-    if (!symmetric_full_input && src_stride == 1 && dst_stride == 1) {
-        for (usize o = 0; o < layout.outer_count; ++o) {
-            const usize ob_src = o * layout.outer_src_step;
-            const usize ob_dst = o * layout.outer_dst_step;
-            for (usize i = 0; i < layout.inner_count; ++i) {
-                const Complex<T>* sp = src.data() + ob_src + i * layout.inner_step;
-                T* dp = dst.data() + ob_dst + i * layout.inner_step;
-                plan.exec_irfft_core(ArrayRef<Complex<T>>(sp, half_bins), MutArrayRef<T>(dp, n), norm, scratch);
-            }
-        }
-        return;
-    }
-
-    ArenaTemp temp = scratch.begin_temp();
-    MutArrayRef<Complex<T>> s_half = temp.alloc_slice<Complex<T>>(half_bins, 64);
-    MutArrayRef<T> s_out = temp.alloc_slice<T>(n, 64);
-    const usize use_in = (layout.input_len < half_bins) ? layout.input_len : half_bins;
-
-    for (usize o = 0; o < layout.outer_count; ++o) {
-        const usize ob_src = o * layout.outer_src_step;
-        const usize ob_dst = o * layout.outer_dst_step;
-        for (usize i = 0; i < layout.inner_count; ++i) {
-            const Complex<T>* sp = src.data() + ob_src + i * layout.inner_step;
-            T* dp = dst.data() + ob_dst + i * layout.inner_step;
-            for (usize k = 0; k < use_in; ++k) {
-                s_half[k] = sp[k * src_stride];
-            }
-            for (usize k = use_in; k < half_bins; ++k) {
-                s_half[k] = Complex<T>(T(0), T(0));
-            }
-            if (symmetric_full_input) {
-                s_half[0] = Complex<T>(s_half[0].re, T(0));
-                if ((n & 1) == 0) {
-                    s_half[half_bins - 1] = Complex<T>(s_half[half_bins - 1].re, T(0));
-                }
-            }
-            plan.exec_irfft_core(s_half, s_out, norm, scratch);
-            for (usize k = 0; k < n; ++k) {
-                dp[k * dst_stride] = s_out[k];
-            }
-        }
-    }
-}
 
 // ============================================================================
 // Bounded Thread-Local Plan Cache & Execution Helper
@@ -1030,11 +913,8 @@ void rfft_2d_canonical(ArrayRef<T> src, MutArrayRef<Complex<T>> half_dst,
     }
 
     // Check if `src` and `half_dst` overlap in memory; if disjoint, Pass 1 writes directly to `half_dst`!
-    const u8* s_beg = reinterpret_cast<const u8*>(src.data());
-    const u8* s_end = s_beg + total_in * sizeof(T);
-    const u8* d_beg = reinterpret_cast<const u8*>(half_dst.data());
-    const u8* d_end = d_beg + total_out * sizeof(Complex<T>);
-    const bool aliased = (s_beg < d_end) && (d_beg < s_end);
+    const bool aliased = byte_ranges_overlap(src.data(), total_in * sizeof(T),
+                                             half_dst.data(), total_out * sizeof(Complex<T>));
 
     ArenaTemp temp = scratch.begin_temp();
     MutArrayRef<Complex<T>> pass1_dst = aliased ? temp.alloc_slice<Complex<T>>(total_out, 64) : half_dst;
@@ -1145,7 +1025,7 @@ Result<FftPlan1DT<T>> FftPlan1DT<T>::create(usize n, Allocator* alloc) {
         return ErrorCode::InvalidArgument;
     }
     Allocator* actual_alloc = alloc ? alloc : default_allocator();
-    Impl* impl = build_plan_impl<T>(n, actual_alloc, true);
+    Impl* impl = Impl::build(n, actual_alloc, true);
     return FftPlan1DT<T>(impl, actual_alloc);
 }
 
@@ -1154,7 +1034,7 @@ template <typename T>
 FftPlan1DT<T> FftPlan1DT<T>::clone(Allocator* alloc) const {
     if (!m_impl) return FftPlan1DT<T>();
     Allocator* actual_alloc = alloc ? alloc : m_alloc;
-    Impl* cloned = clone_plan_impl<T>(m_impl, actual_alloc);
+    Impl* cloned = Impl::clone(m_impl, actual_alloc);
     return FftPlan1DT<T>(cloned, actual_alloc);
 }
 
@@ -1272,7 +1152,7 @@ void FftPlan1DT<T>::exec_batch(ArrayRef<ComplexType> src, MutArrayRef<ComplexTyp
                                const FftBatchLayout& layout, FftDirection dir,
                                FftNormalization norm, Arena& scratch) const noexcept {
     KEEL_ASSERT(m_impl != nullptr);
-    exec_batch_c2c_impl(*m_impl, src, dst, layout, dir, norm, scratch);
+    m_impl->exec_batch_c2c(src, dst, layout, dir, norm, scratch);
 }
 
 template <typename T>
@@ -1281,7 +1161,7 @@ void FftPlan1DT<T>::exec_batch_real(ArrayRef<Real> src, MutArrayRef<ComplexType>
                                     const FftBatchLayout& layout,
                                     FftNormalization norm, Arena& scratch) const noexcept {
     KEEL_ASSERT(m_impl != nullptr);
-    exec_batch_r2c_impl(*m_impl, src, dst, layout, true, norm, scratch);
+    m_impl->exec_batch_r2c(src, dst, layout, true, norm, scratch);
 }
 
 template <typename T>
@@ -1290,7 +1170,7 @@ void FftPlan1DT<T>::exec_batch_rfft(ArrayRef<Real> src, MutArrayRef<ComplexType>
                                     const FftBatchLayout& layout,
                                     FftNormalization norm, Arena& scratch) const noexcept {
     KEEL_ASSERT(m_impl != nullptr);
-    exec_batch_r2c_impl(*m_impl, src, half_dst, layout, false, norm, scratch);
+    m_impl->exec_batch_r2c(src, half_dst, layout, false, norm, scratch);
 }
 
 template <typename T>
@@ -1299,7 +1179,7 @@ void FftPlan1DT<T>::exec_batch_irfft(ArrayRef<ComplexType> half_src, MutArrayRef
                                      const FftBatchLayout& layout,
                                      FftNormalization norm, Arena& scratch) const noexcept {
     KEEL_ASSERT(m_impl != nullptr);
-    exec_batch_irfft_impl(*m_impl, half_src, dst, layout, false, norm, scratch);
+    m_impl->exec_batch_irfft(half_src, dst, layout, false, norm, scratch);
 }
 
 template <typename T>
@@ -1308,7 +1188,7 @@ void FftPlan1DT<T>::exec_batch_symmetric_ifft(ArrayRef<ComplexType> src, MutArra
                                               const FftBatchLayout& layout,
                                               FftNormalization norm, Arena& scratch) const noexcept {
     KEEL_ASSERT(m_impl != nullptr);
-    exec_batch_irfft_impl(*m_impl, src, dst, layout, true, norm, scratch);
+    m_impl->exec_batch_irfft(src, dst, layout, true, norm, scratch);
 }
 
 // --- Standard Thread-Scratch Overloads (Delegate to keel::get_scratch) ---
@@ -1630,107 +1510,5 @@ void irfft_2d(ArrayRef<c32> half_src, MutArrayRef<f32> dst, usize rows, usize co
     ArenaTemp s = keel::get_scratch();
     irfft_2d(half_src, dst, rows, cols, order, norm, s.arena());
 }
-
-// ============================================================================
-// Low-Level Kernel Entry Points (`fft_kernels::*` Compatibility Layer)
-// ============================================================================
-
-namespace fft_kernels {
-
-void fill_twiddles_f64(MutArrayRef<c64> w, usize n, FftDirection dir) noexcept {
-    const usize half = n >> 1;
-    KEEL_ASSERT(w.size() >= half);
-    if (half == 0) return;
-    w[0] = c64(1.0, 0.0);
-    const f64 sign = (dir == FftDirection::Forward) ? -1.0 : 1.0;
-    const f64 step = sign * 2.0 * kPi / as<f64>(n);
-    for (usize k = 1; k < half; ++k) {
-        const f64 angle = step * as<f64>(k);
-        w[k] = c64(keel::cos(angle), keel::sin(angle));
-    }
-}
-
-void fill_twiddles_f32(MutArrayRef<c32> w, usize n, FftDirection dir) noexcept {
-    const usize half = n >> 1;
-    KEEL_ASSERT(w.size() >= half);
-    if (half == 0) return;
-    w[0] = c32(1.0f, 0.0f);
-    const f64 sign = (dir == FftDirection::Forward) ? -1.0 : 1.0;
-    const f64 step = sign * 2.0 * kPi / as<f64>(n);
-    for (usize k = 1; k < half; ++k) {
-        const f64 angle = step * as<f64>(k);
-        w[k] = c32(as<f32>(keel::cos(angle)), as<f32>(keel::sin(angle)));
-    }
-}
-
-void fft_radix2_inplace(c64* buf, usize n, const c64* /*w_fwd*/) noexcept {
-    fft_1d_inplace(MutArrayRef<c64>(buf, n), FftNormalization::None);
-}
-
-void fft_radix2_inplace(c32* buf, usize n, const c32* /*w_fwd*/) noexcept {
-    fft_1d_inplace(MutArrayRef<c32>(buf, n), FftNormalization::None);
-}
-
-void fft_radix4_inplace(c64* buf, usize n, const c64* /*w_fwd*/) noexcept {
-    fft_1d_inplace(MutArrayRef<c64>(buf, n), FftNormalization::None);
-}
-
-void fft_radix4_inplace(c32* buf, usize n, const c32* /*w_fwd*/) noexcept {
-    fft_1d_inplace(MutArrayRef<c32>(buf, n), FftNormalization::None);
-}
-
-void fft_stockham_inplace(c64* buf, usize n, const c64* /*w_fwd*/) noexcept {
-    fft_1d_inplace(MutArrayRef<c64>(buf, n), FftNormalization::None);
-}
-
-void fft_stockham_inplace(c32* buf, usize n, const c32* /*w_fwd*/) noexcept {
-    fft_1d_inplace(MutArrayRef<c32>(buf, n), FftNormalization::None);
-}
-
-void fft_radix2_soa_inplace(c64* buf, usize n, const c64* /*w_fwd*/) noexcept {
-    fft_1d_inplace(MutArrayRef<c64>(buf, n), FftNormalization::None);
-}
-
-void fft_radix2_soa_inplace(c32* buf, usize n, const c32* /*w_fwd*/) noexcept {
-    fft_1d_inplace(MutArrayRef<c32>(buf, n), FftNormalization::None);
-}
-
-void fft_radix4_soa_inplace(c64* buf, usize n, const c64* /*w_fwd*/) noexcept {
-    fft_1d_inplace(MutArrayRef<c64>(buf, n), FftNormalization::None);
-}
-
-void fft_radix4_soa_inplace(c32* buf, usize n, const c32* /*w_fwd*/) noexcept {
-    fft_1d_inplace(MutArrayRef<c32>(buf, n), FftNormalization::None);
-}
-
-void fft_soa_stages_inplace(f64* re, f64* im, usize n, const c64* /*w_fwd*/) noexcept {
-    if (n <= 1) return;
-    with_cached_plan<f64>(n, [&](const FftPlan1D& plan) {
-        const auto* impl = plan.raw_impl();
-        if (!impl || impl->algo != FftAlgorithm::Stockham) return;
-        ArenaTemp temp = keel::get_scratch();
-        const usize skew = detail::soa_skew_stride<f64>(n);
-        MutArrayRef<f64> tmp = temp.alloc_slice<f64>(2 * skew, 64);
-        call_stockham_soa(re, im, impl->stages, impl->stage_count,
-                          impl->tw_re.data(), impl->tw_im.data(),
-                          tmp.data(), tmp.data() + skew, FftDirection::Forward);
-    });
-}
-
-void fft_soa_stages_inplace(f32* re, f32* im, usize n, const c32* /*w_fwd*/) noexcept {
-    if (n <= 1) return;
-    with_cached_plan<f32>(n, [&](const FftPlan1DF32& plan) {
-        const auto* impl = plan.raw_impl();
-        if (!impl || impl->algo != FftAlgorithm::Stockham) return;
-        ArenaTemp temp = keel::get_scratch();
-        const usize skew = detail::soa_skew_stride<f32>(n);
-        MutArrayRef<f32> tmp = temp.alloc_slice<f32>(2 * skew, 64);
-        call_stockham_soa(re, im, impl->stages, impl->stage_count,
-                          impl->tw_re.data(), impl->tw_im.data(),
-                          tmp.data(), tmp.data() + skew, FftDirection::Forward);
-    });
-}
-
-} // namespace fft_kernels
 
 } // namespace keel::fft

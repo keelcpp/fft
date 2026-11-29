@@ -834,75 +834,75 @@ HWY_EXPORT(StockhamExecSoaToAosF32);
 HWY_EXPORT(StockhamExecSoaF64);
 HWY_EXPORT(StockhamExecSoaF32);
 
-void fft_small_codelet_f64(const c64* src, c64* dst, usize n, FftDirection dir, f64 scale) noexcept {
+void fft_small_codelet(const c64* src, c64* dst, usize n, FftDirection dir, f64 scale) noexcept {
     portable::small_codelet(src, dst, n, dir, scale);
 }
 
-void fft_small_codelet_f32(const c32* src, c32* dst, usize n, FftDirection dir, f32 scale) noexcept {
+void fft_small_codelet(const c32* src, c32* dst, usize n, FftDirection dir, f32 scale) noexcept {
     portable::small_codelet(src, dst, n, dir, scale);
 }
 
-void stockham_exec_aos_f64(const c64* src, c64* dst,
-                           const StockhamStage* stages, usize stage_count,
-                           const f64* tw_re, const f64* tw_im,
-                           f64* scratch_base, usize skew_stride,
-                           FftDirection dir, f64 scale) noexcept {
+void stockham_exec_aos(const c64* src, c64* dst,
+                       const StockhamStage* stages, usize stage_count,
+                       const f64* tw_re, const f64* tw_im,
+                       f64* scratch_base, usize skew_stride,
+                       FftDirection dir, f64 scale) noexcept {
     HWY_DYNAMIC_DISPATCH(StockhamExecAosF64)(src, dst, stages, stage_count, tw_re, tw_im, scratch_base, skew_stride, dir, scale);
 }
 
-void stockham_exec_aos_f32(const c32* src, c32* dst,
-                           const StockhamStage* stages, usize stage_count,
-                           const f32* tw_re, const f32* tw_im,
-                           f32* scratch_base, usize skew_stride,
-                           FftDirection dir, f32 scale) noexcept {
+void stockham_exec_aos(const c32* src, c32* dst,
+                       const StockhamStage* stages, usize stage_count,
+                       const f32* tw_re, const f32* tw_im,
+                       f32* scratch_base, usize skew_stride,
+                       FftDirection dir, f32 scale) noexcept {
     HWY_DYNAMIC_DISPATCH(StockhamExecAosF32)(src, dst, stages, stage_count, tw_re, tw_im, scratch_base, skew_stride, dir, scale);
 }
 
-void stockham_exec_aos_to_soa_f64(const c64* src, f64* dst_re, f64* dst_im,
-                                  const StockhamStage* stages, usize stage_count,
-                                  const f64* tw_re, const f64* tw_im,
-                                  f64* scratch_tmp_re, f64* scratch_tmp_im,
-                                  FftDirection dir) noexcept {
+void stockham_exec_aos_to_soa(const c64* src, f64* dst_re, f64* dst_im,
+                              const StockhamStage* stages, usize stage_count,
+                              const f64* tw_re, const f64* tw_im,
+                              f64* scratch_tmp_re, f64* scratch_tmp_im,
+                              FftDirection dir) noexcept {
     HWY_DYNAMIC_DISPATCH(StockhamExecAosToSoaF64)(src, dst_re, dst_im, stages, stage_count, tw_re, tw_im, scratch_tmp_re, scratch_tmp_im, dir);
 }
 
-void stockham_exec_aos_to_soa_f32(const c32* src, f32* dst_re, f32* dst_im,
-                                  const StockhamStage* stages, usize stage_count,
-                                  const f32* tw_re, const f32* tw_im,
-                                  f32* scratch_tmp_re, f32* scratch_tmp_im,
-                                  FftDirection dir) noexcept {
+void stockham_exec_aos_to_soa(const c32* src, f32* dst_re, f32* dst_im,
+                              const StockhamStage* stages, usize stage_count,
+                              const f32* tw_re, const f32* tw_im,
+                              f32* scratch_tmp_re, f32* scratch_tmp_im,
+                              FftDirection dir) noexcept {
     HWY_DYNAMIC_DISPATCH(StockhamExecAosToSoaF32)(src, dst_re, dst_im, stages, stage_count, tw_re, tw_im, scratch_tmp_re, scratch_tmp_im, dir);
 }
 
-void stockham_exec_soa_to_aos_f64(f64* src_re, f64* src_im, c64* dst,
-                                  const StockhamStage* stages, usize stage_count,
-                                  const f64* tw_re, const f64* tw_im,
-                                  f64* scratch_tmp_re, f64* scratch_tmp_im,
-                                  FftDirection dir, f64 scale) noexcept {
+void stockham_exec_soa_to_aos(f64* src_re, f64* src_im, c64* dst,
+                              const StockhamStage* stages, usize stage_count,
+                              const f64* tw_re, const f64* tw_im,
+                              f64* scratch_tmp_re, f64* scratch_tmp_im,
+                              FftDirection dir, f64 scale) noexcept {
     HWY_DYNAMIC_DISPATCH(StockhamExecSoaToAosF64)(src_re, src_im, dst, stages, stage_count, tw_re, tw_im, scratch_tmp_re, scratch_tmp_im, dir, scale);
 }
 
-void stockham_exec_soa_to_aos_f32(f32* src_re, f32* src_im, c32* dst,
-                                  const StockhamStage* stages, usize stage_count,
-                                  const f32* tw_re, const f32* tw_im,
-                                  f32* scratch_tmp_re, f32* scratch_tmp_im,
-                                  FftDirection dir, f32 scale) noexcept {
+void stockham_exec_soa_to_aos(f32* src_re, f32* src_im, c32* dst,
+                              const StockhamStage* stages, usize stage_count,
+                              const f32* tw_re, const f32* tw_im,
+                              f32* scratch_tmp_re, f32* scratch_tmp_im,
+                              FftDirection dir, f32 scale) noexcept {
     HWY_DYNAMIC_DISPATCH(StockhamExecSoaToAosF32)(src_re, src_im, dst, stages, stage_count, tw_re, tw_im, scratch_tmp_re, scratch_tmp_im, dir, scale);
 }
 
-void stockham_exec_soa_f64(f64* io_re, f64* io_im,
-                           const StockhamStage* stages, usize stage_count,
-                           const f64* tw_re, const f64* tw_im,
-                           f64* scratch_tmp_re, f64* scratch_tmp_im,
-                           FftDirection dir) noexcept {
+void stockham_exec_soa(f64* io_re, f64* io_im,
+                       const StockhamStage* stages, usize stage_count,
+                       const f64* tw_re, const f64* tw_im,
+                       f64* scratch_tmp_re, f64* scratch_tmp_im,
+                       FftDirection dir) noexcept {
     HWY_DYNAMIC_DISPATCH(StockhamExecSoaF64)(io_re, io_im, stages, stage_count, tw_re, tw_im, scratch_tmp_re, scratch_tmp_im, dir);
 }
 
-void stockham_exec_soa_f32(f32* io_re, f32* io_im,
-                           const StockhamStage* stages, usize stage_count,
-                           const f32* tw_re, const f32* tw_im,
-                           f32* scratch_tmp_re, f32* scratch_tmp_im,
-                           FftDirection dir) noexcept {
+void stockham_exec_soa(f32* io_re, f32* io_im,
+                       const StockhamStage* stages, usize stage_count,
+                       const f32* tw_re, const f32* tw_im,
+                       f32* scratch_tmp_re, f32* scratch_tmp_im,
+                       FftDirection dir) noexcept {
     HWY_DYNAMIC_DISPATCH(StockhamExecSoaF32)(io_re, io_im, stages, stage_count, tw_re, tw_im, scratch_tmp_re, scratch_tmp_im, dir);
 }
 
