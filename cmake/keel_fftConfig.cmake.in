@@ -5,13 +5,8 @@ find_dependency(keel)
 
 include("${CMAKE_CURRENT_LIST_DIR}/keel_fftTargets.cmake")
 
-if(@KEEL_FFT_WITH_HIGHWAY@)
-    find_dependency(hwy QUIET)
-    if(TARGET hwy::hwy)
-        set_property(TARGET keel::keel_fft APPEND PROPERTY INTERFACE_LINK_LIBRARIES "$<LINK_ONLY:hwy::hwy>")
-    elseif(TARGET hwy)
-        set_property(TARGET keel::keel_fft APPEND PROPERTY INTERFACE_LINK_LIBRARIES "$<LINK_ONLY:hwy>")
-    endif()
+if(TARGET keel::keel_fft AND NOT TARGET keel::fft)
+    add_library(keel::fft ALIAS keel::keel_fft)
 endif()
 
 check_required_components(keel_fft)

@@ -4,6 +4,7 @@ project(keel_fft VERSION 0.1.0 LANGUAGES CXX)
 option(KEEL_FFT_WITH_HIGHWAY "Enable Google Highway SIMD acceleration in keel_fft" ON)
 option(KEEL_FFT_NO_EXCEPTIONS_RTTI "Compile keel_fft without C++ exceptions and RTTI" OFF)
 option(KEEL_FFT_BUILD_TESTS "Build keel_fft unit tests and header purity checks" ${PROJECT_IS_TOP_LEVEL})
+option(KEEL_FFT_BUILD_BENCHMARKS "Build keel_fft head-to-head benchmarks against PocketFFT" OFF)
 
 if(NOT TARGET keel::keel)
     find_package(keel QUIET CONFIG)
@@ -17,7 +18,7 @@ if(NOT TARGET keel::keel)
     FetchContent_Declare(
         keel
         GIT_REPOSITORY https://github.com/keelcpp/keel.git
-        GIT_TAG        4b37783925fe7af7a64daaff90f268df267fbbf3
+        GIT_TAG        6876f283faa9afaa1fb41023b3ff830aaf873b41
     )
     FetchContent_MakeAvailable(keel)
 endif()
@@ -56,13 +57,7 @@ set(KEEL_FFT_SOURCES
 
 if(KEEL_FFT_WITH_HIGHWAY)
     list(APPEND KEEL_FFT_SOURCES
-        src/fft_highway.cpp
-        src/fft_r2_highway.cpp
-        src/fft_r2_soa_highway.cpp
-        src/fft_r4_highway.cpp
-        src/fft_r4_soa_highway.cpp
         src/fft_stockham_highway.cpp
-        src/fft_stockham_soa_highway.cpp
         src/fft_twist_highway.cpp
     )
 else()
@@ -199,4 +194,30 @@ if(KEEL_FFT_BUILD_TESTS)
             "-DCMAKE_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckHeaderPurity.cmake"
     )
+endif()
+
+if(KEEL_FFT_BUILD_BENCHMARKS)
+    include(FetchContent)
+    FetchContent_Declare(
+        pocketfft
+        GIT_REPOSITORY https://github.com/mreineck/pocketfft.git
+        GIT_TAG        4d865cba24359b05b37da4e75aee24498c3b78e7
+        SOURCE_SUBDIR  __header_only_no_cmake__
+    )
+    FetchContent_MakeAvailable(pocketfft)
+
+    add_executable(bench_fft benchmarks/bench_fft.cpp)
+    target_link_libraries(bench_fft PRIVATE keel::fft)
+    target_include_directories(bench_fft SYSTEM PRIVATE "${pocketfft_SOURCE_DIR}")
+    if(MSVC)
+        target_compile_options(bench_fft PRIVATE /W4 /utf-8 /O2)
+        if(CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64|X64")
+            target_compile_options(bench_fft PRIVATE /arch:AVX2)
+        endif()
+    else()
+        target_compile_options(bench_fft PRIVATE -O3)
+        if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
+            target_compile_options(bench_fft PRIVATE -march=native)
+        endif()
+    endif()
 endif()

@@ -83,7 +83,7 @@ def main():
     exe = sys.argv[1]
     results = []
 
-    sizes = [1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 31, 32, 63, 64, 100, 127, 255, 256, 513, 1000, 1024, 1025, 4096, 16384]
+    sizes = [1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 31, 32, 63, 64, 100, 127, 254, 255, 256, 480, 513, 960, 1000, 1024, 1025, 1536, 4096, 16384]
 
     with tempfile.TemporaryDirectory() as tmp:
         proc = subprocess.run([exe, "--dump-ref", tmp], capture_output=True, text=True)
@@ -152,6 +152,23 @@ def main():
             e_3d = max(e_3d, assert_close(f"t3d_col_real_ax{axis}", load_c64(os.path.join(tmp, f"t3d_col_real_ax{axis}.bin")), ref_col_r, 1e-11))
             e_3d = max(e_3d, assert_close(f"t3d_row_real_ax{axis}", load_c64(os.path.join(tmp, f"t3d_row_real_ax{axis}.bin")), ref_row_r, 1e-11))
         results.append(("scipy:3d_batches_col_row_real", f"max_err={e_3d:.2e}"))
+
+        # 4. 2D transforms [18, 30] in ColMajor ('F') and RowMajor ('C')
+        t2_c64 = load_c64(os.path.join(tmp, "t2d_c64.bin"))
+        t2_r64 = load_f64(os.path.join(tmp, "t2d_r64.bin"))
+        e_2d = 0.0
+        e_2d = max(e_2d, assert_close("t2d_col_c2c", load_c64(os.path.join(tmp, "t2d_col_c2c.bin")),
+                                      sfft.fft2(t2_c64.reshape((18, 30), order="F")).ravel(order="F"), 1e-11))
+        e_2d = max(e_2d, assert_close("t2d_row_c2c", load_c64(os.path.join(tmp, "t2d_row_c2c.bin")),
+                                      sfft.fft2(t2_c64.reshape((18, 30), order="C")).ravel(order="C"), 1e-11))
+        # ColMajor rfft_2d compresses axis 0 (rows), then transforms axis 1 (cols): equivalent to sfft.rfftn(..., axes=(1, 0))
+        ref_rfft_col = sfft.rfftn(t2_r64.reshape((18, 30), order="F"), axes=(1, 0)).ravel(order="F")
+        ref_rfft_row = sfft.rfft2(t2_r64.reshape((18, 30), order="C")).ravel(order="C")
+        e_2d = max(e_2d, assert_close("t2d_col_rfft", load_c64(os.path.join(tmp, "t2d_col_rfft.bin")), ref_rfft_col, 1e-11))
+        e_2d = max(e_2d, assert_close("t2d_row_rfft", load_c64(os.path.join(tmp, "t2d_row_rfft.bin")), ref_rfft_row, 1e-11))
+        e_2d = max(e_2d, assert_close("t2d_col_irfft", load_f64(os.path.join(tmp, "t2d_col_irfft.bin")), t2_r64, 1e-11))
+        e_2d = max(e_2d, assert_close("t2d_row_irfft", load_f64(os.path.join(tmp, "t2d_row_irfft.bin")), t2_r64, 1e-11))
+        results.append(("scipy:2d_c2c_rfft2_irfft2_col_row", f"max_err={e_2d:.2e}"))
 
         run_matlab_check(tmp, results)
 
