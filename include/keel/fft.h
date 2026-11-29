@@ -158,6 +158,9 @@ public:
     FftPlan1D(FftPlan1D&& other) noexcept
         : m_n(other.m_n), m_conv_m(other.m_conv_m), m_is_pow2(other.m_is_pow2),
           m_twiddles(keel::move(other.m_twiddles)), m_half_twiddles(keel::move(other.m_half_twiddles)),
+          m_stage_twiddles(keel::move(other.m_stage_twiddles)),
+          m_half_stage_twiddles(keel::move(other.m_half_stage_twiddles)),
+          m_twist_twiddles(keel::move(other.m_twist_twiddles)),
           m_chirp(keel::move(other.m_chirp)), m_v_freq(keel::move(other.m_v_freq)) {
         other.m_n = 0;
         other.m_conv_m = 0;
@@ -171,6 +174,9 @@ public:
             m_is_pow2 = other.m_is_pow2;
             m_twiddles = keel::move(other.m_twiddles);
             m_half_twiddles = keel::move(other.m_half_twiddles);
+            m_stage_twiddles = keel::move(other.m_stage_twiddles);
+            m_half_stage_twiddles = keel::move(other.m_half_stage_twiddles);
+            m_twist_twiddles = keel::move(other.m_twist_twiddles);
             m_chirp = keel::move(other.m_chirp);
             m_v_freq = keel::move(other.m_v_freq);
             other.m_n = 0;
@@ -257,6 +263,9 @@ private:
     bool m_is_pow2 = false;
     Array<c64> m_twiddles;
     Array<c64> m_half_twiddles;
+    Array<f64> m_stage_twiddles;
+    Array<f64> m_half_stage_twiddles;
+    Array<f64> m_twist_twiddles;
     Array<c64> m_chirp;
     Array<c64> m_v_freq;
 };
@@ -271,6 +280,9 @@ public:
     FftPlan1DF32(FftPlan1DF32&& other) noexcept
         : m_n(other.m_n), m_conv_m(other.m_conv_m), m_is_pow2(other.m_is_pow2),
           m_twiddles(keel::move(other.m_twiddles)), m_half_twiddles(keel::move(other.m_half_twiddles)),
+          m_stage_twiddles(keel::move(other.m_stage_twiddles)),
+          m_half_stage_twiddles(keel::move(other.m_half_stage_twiddles)),
+          m_twist_twiddles(keel::move(other.m_twist_twiddles)),
           m_chirp(keel::move(other.m_chirp)), m_v_freq(keel::move(other.m_v_freq)) {
         other.m_n = 0;
         other.m_conv_m = 0;
@@ -284,6 +296,9 @@ public:
             m_is_pow2 = other.m_is_pow2;
             m_twiddles = keel::move(other.m_twiddles);
             m_half_twiddles = keel::move(other.m_half_twiddles);
+            m_stage_twiddles = keel::move(other.m_stage_twiddles);
+            m_half_stage_twiddles = keel::move(other.m_half_stage_twiddles);
+            m_twist_twiddles = keel::move(other.m_twist_twiddles);
             m_chirp = keel::move(other.m_chirp);
             m_v_freq = keel::move(other.m_v_freq);
             other.m_n = 0;
@@ -363,6 +378,9 @@ private:
     bool m_is_pow2 = false;
     Array<c32> m_twiddles;
     Array<c32> m_half_twiddles;
+    Array<f32> m_stage_twiddles;
+    Array<f32> m_half_stage_twiddles;
+    Array<f32> m_twist_twiddles;
     Array<c32> m_chirp;
     Array<c32> m_v_freq;
 };

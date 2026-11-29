@@ -867,6 +867,82 @@ i32 dump_reference(keel::StringRef dir) {
     return 0;
 }
 
+void test_stockham_planned_pow2_batches_and_padding() {
+    Rng rng;
+    const usize sizes[] = {4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192};
+
+    for (usize n : sizes) {
+        const usize batch = 5;
+        const usize half_bins = (n >> 1) + 1;
+        Array<f64> r_in(n * batch);
+        Array<f32> r32_in(n * batch);
+        for (usize i = 0; i < n * batch; ++i) {
+            r_in[i] = rng.next_f64();
+            r32_in[i] = as<f32>(r_in[i]);
+        }
+
+        const usize dims[2] = {n, batch};
+        const FftBatchLayout full_l = FftBatchLayout::from_col_major(ArrayRef<usize>(dims, 2), 0, n, n);
+        const FftBatchLayout half_l = FftBatchLayout::from_col_major(ArrayRef<usize>(dims, 2), 0, n, half_bins);
+
+        Array<c64> full_out(n * batch);
+        Array<c64> half_out(half_bins * batch);
+        Array<f64> rt_out(n * batch);
+        fft_batch_real(r_in, full_out, full_l, FftNormalization::Backward);
+        rfft_batch(r_in, half_out, half_l, FftNormalization::Backward);
+        const FftBatchLayout ir_l = FftBatchLayout::contiguous(batch, half_bins, n, n);
+        irfft_batch(half_out, rt_out, ir_l, FftNormalization::Backward);
+
+        // Verify round-trip and compare column 0 and last column against independent AoS radix-2 kernel.
+        TEST_CHECK(max_abs_diff_f64(rt_out, r_in) < 1e-11);
+
+        Array<c64> w(n >> 1);
+        fill_twiddles_f64(w, n, FftDirection::Forward);
+        for (usize col : {usize{0}, batch - 1}) {
+            Array<c64> ref(n);
+            for (usize k = 0; k < n; ++k) ref[k] = c64(r_in[col * n + k], 0.0);
+            fft_radix2_inplace(ref.data(), n, w.data());
+            const ArrayRef<c64> got_full(full_out.data() + col * n, n);
+            const ArrayRef<c64> got_half(half_out.data() + col * half_bins, half_bins);
+            TEST_CHECK(max_abs_diff_c64(got_full, ref) < 1e-10);
+            TEST_CHECK(max_abs_diff_c64(got_half, ArrayRef<c64>(ref.data(), half_bins)) < 1e-10);
+        }
+
+        // Verify f32 full/half/irfft batch round-trip and C2C forward/inverse/ortho.
+        Array<c32> full32(n * batch);
+        Array<c32> half32(half_bins * batch);
+        Array<f32> rt32(n * batch);
+        fft_batch_real(r32_in, full32, full_l, FftNormalization::Backward);
+        rfft_batch(r32_in, half32, half_l, FftNormalization::Backward);
+        irfft_batch(half32, rt32, ir_l, FftNormalization::Backward);
+        TEST_CHECK(max_abs_diff_f32(rt32, r32_in) < 1e-4);
+
+        Array<c64> c64_buf(n), c64_orig(n);
+        for (usize k = 0; k < n; ++k) {
+            c64_orig[k] = c64(rng.next_f64(), rng.next_f64());
+            c64_buf[k] = c64_orig[k];
+        }
+        fft_1d_inplace(c64_buf, FftNormalization::Ortho);
+        ifft_1d_inplace(c64_buf, FftNormalization::Ortho);
+        TEST_CHECK(max_abs_diff_c64(c64_buf, c64_orig) < 1e-11);
+
+        // Zero-padded real batch (odd and even input lengths < n).
+        if (n >= 8) {
+            for (usize in_len : {n - 3, n - 2}) {
+                Array<f64> pad_in(in_len * 3);
+                for (usize i = 0; i < pad_in.size(); ++i) pad_in[i] = rng.next_f64();
+                const FftBatchLayout pl = FftBatchLayout::contiguous(3, in_len, n, n);
+                Array<c64> pad_out(n * 3);
+                fft_batch_real(pad_in, pad_out, pl, FftNormalization::Backward);
+                Array<c64> ref(n, c64(0.0, 0.0));
+                for (usize k = 0; k < in_len; ++k) ref[k] = c64(pad_in[2 * in_len + k], 0.0);
+                fft_radix2_inplace(ref.data(), n, w.data());
+                TEST_CHECK(max_abs_diff_c64(ArrayRef<c64>(pad_out.data() + 2 * n, n), ref) < 1e-10);
+            }
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -881,6 +957,7 @@ int main(int argc, char** argv) {
     test_plans_arena_and_zero_exec_allocations();
     test_strided_nd_batches();
     test_std_complex_interop();
+    test_stockham_planned_pow2_batches_and_padding();
 
     if (g_tests_failed != 0) {
         keel::eprintln("{} test check(s) FAILED ({} passed)", g_tests_failed, g_tests_passed);

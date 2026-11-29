@@ -93,6 +93,21 @@ void irfft_store_interleaved_unit_stride(const f64* z_re, const f64* z_im, usize
 void irfft_store_interleaved_unit_stride(const f32* z_re, const f32* z_im, usize half, f32 post_scale,
                                          f32* real_dst) noexcept;
 
+// Planned Stockham SoA radix-4 (+ optional trailing radix-2) power-of-2 kernels.
+// Uses pre-packed SoA stage twiddles stored on the plan to eliminate per-call bit-reversal and twiddle repacking.
+void stockham_soa_stages_planned(f64* re, f64* im, usize n, const f64* stage_tw, f64* tmp_re, f64* tmp_im) noexcept;
+void stockham_soa_stages_planned(f32* re, f32* im, usize n, const f32* stage_tw, f32* tmp_re, f32* tmp_im) noexcept;
+
+void c2c_pow2_planned(c64* buf, usize n, const f64* stage_tw, bool inverse, f64 scale) noexcept;
+void c2c_pow2_planned(c32* buf, usize n, const f32* stage_tw, bool inverse, f32 scale) noexcept;
+
+void rfft_pow2_batch_unit_stride(const f64* src_ptr, usize use_len, usize outer_count, usize outer_src_step,
+                                 c64* dst_ptr, usize outer_dst_step, usize n, const f64* half_stage_tw,
+                                 const f64* twist_tw, bool full_spectrum, f64 scale) noexcept;
+void rfft_pow2_batch_unit_stride(const f32* src_ptr, usize use_len, usize outer_count, usize outer_src_step,
+                                 c32* dst_ptr, usize outer_dst_step, usize n, const f32* half_stage_tw,
+                                 const f32* twist_tw, bool full_spectrum, f32 scale) noexcept;
+
 #if defined(KEEL_FFT_WITH_HIGHWAY)
 void hwy_radix2_inplace(c64* buf, usize n, const c64* w_fwd) noexcept;
 void hwy_radix2_inplace(c32* buf, usize n, const c32* w_fwd) noexcept;

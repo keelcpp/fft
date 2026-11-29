@@ -118,13 +118,81 @@ struct PlanView {
     bool is_pow2 = false;
     const Cplx* w_fwd = nullptr;
     const Cplx* w_half = nullptr;
+    const T* stage_tw = nullptr;
+    const T* half_stage_tw = nullptr;
+    const T* twist_tw = nullptr;
     const Cplx* chirp = nullptr;
     const Cplx* v_freq = nullptr;
 };
 
 template <typename T, typename Cplx>
+Array<T> build_stockham_twiddles(usize len, const Cplx* w_fwd, Allocator* alloc) {
+    if (len <= 4) return Array<T>(alloc);
+    usize total = 0;
+    usize m = 4;
+    while (4 * m <= len) {
+        total += 6 * m;
+        m <<= 2;
+    }
+    if (2 * m == len) {
+        total += 2 * m;
+    }
+    Array<T> out(total, alloc);
+    T* dst = out.data();
+    const usize len_half = len >> 1;
+    m = 4;
+    while (4 * m <= len) {
+        const usize step = len / (4 * m);
+        T* w1r = dst;
+        T* w1i = dst + m;
+        T* w2r = dst + 2 * m;
+        T* w2i = dst + 3 * m;
+        T* w3r = dst + 4 * m;
+        T* w3i = dst + 5 * m;
+        for (usize k = 0; k < m; ++k) {
+            const Cplx w1 = w_fwd[k * step];
+            const Cplx w2 = w_fwd[2 * k * step];
+            const usize i3 = 3 * k * step;
+            const Cplx w3 = (i3 < len_half) ? w_fwd[i3] : -w_fwd[i3 - len_half];
+            w1r[k] = w1.re;
+            w1i[k] = w1.im;
+            w2r[k] = w2.re;
+            w2i[k] = w2.im;
+            w3r[k] = w3.re;
+            w3i[k] = w3.im;
+        }
+        dst += 6 * m;
+        m <<= 2;
+    }
+    if (2 * m == len) {
+        T* wr = dst;
+        T* wi = dst + m;
+        for (usize k = 0; k < m; ++k) {
+            wr[k] = w_fwd[k].re;
+            wi[k] = w_fwd[k].im;
+        }
+    }
+    return out;
+}
+
+template <typename T, typename Cplx>
+Array<T> build_twist_twiddles(usize n, const Cplx* w_fwd, Allocator* alloc) {
+    if (n < 4) return Array<T>(alloc);
+    const usize half = n >> 1;
+    Array<T> out(2 * half, alloc);
+    T* wr = out.data();
+    T* wi = wr + half;
+    for (usize k = 0; k < half; ++k) {
+        wr[k] = w_fwd[k].re;
+        wi[k] = w_fwd[k].im;
+    }
+    return out;
+}
+
+template <typename T, typename Cplx>
 void init_plan_arrays(usize n, Allocator* alloc, usize& out_conv_m, bool& out_is_pow2, Array<Cplx>& out_twiddles,
-                      Array<Cplx>& out_half_twiddles, Array<Cplx>& out_chirp, Array<Cplx>& out_v_freq) {
+                      Array<Cplx>& out_half_twiddles, Array<T>& out_stage_twiddles, Array<T>& out_half_stage_twiddles,
+                      Array<T>& out_twist_twiddles, Array<Cplx>& out_chirp, Array<Cplx>& out_v_freq) {
     Allocator* dst_alloc = alloc ? alloc : default_allocator();
     out_is_pow2 = detail::is_pow2(n);
 
@@ -135,14 +203,19 @@ void init_plan_arrays(usize n, Allocator* alloc, usize& out_conv_m, bool& out_is
         if (half > 0) {
             fill_twiddles_generic<Cplx>(out_twiddles, n, FftDirection::Forward);
         }
+        out_stage_twiddles = build_stockham_twiddles<T, Cplx>(n, out_twiddles.data(), dst_alloc);
         if (n >= 4) {
             const usize quarter = n >> 2;
             out_half_twiddles = Array<Cplx>(quarter, dst_alloc);
             for (usize k = 0; k < quarter; ++k) {
                 out_half_twiddles[k] = out_twiddles[2 * k];
             }
+            out_half_stage_twiddles = build_stockham_twiddles<T, Cplx>(half, out_half_twiddles.data(), dst_alloc);
+            out_twist_twiddles = build_twist_twiddles<T, Cplx>(n, out_twiddles.data(), dst_alloc);
         } else {
             out_half_twiddles = Array<Cplx>(dst_alloc);
+            out_half_stage_twiddles = Array<T>(dst_alloc);
+            out_twist_twiddles = Array<T>(dst_alloc);
         }
         out_chirp = Array<Cplx>(dst_alloc);
         out_v_freq = Array<Cplx>(dst_alloc);
@@ -156,6 +229,9 @@ void init_plan_arrays(usize n, Allocator* alloc, usize& out_conv_m, bool& out_is
     out_twiddles = Array<Cplx>(m >> 1, dst_alloc);
     fill_twiddles_generic<Cplx>(out_twiddles, m, FftDirection::Forward);
     out_half_twiddles = Array<Cplx>(dst_alloc);
+    out_stage_twiddles = build_stockham_twiddles<T, Cplx>(m, out_twiddles.data(), dst_alloc);
+    out_half_stage_twiddles = Array<T>(dst_alloc);
+    out_twist_twiddles = Array<T>(dst_alloc);
 
     out_chirp = Array<Cplx>(n, dst_alloc);
     const f64 inv_n = 1.0 / as<f64>(n);
@@ -173,7 +249,7 @@ void init_plan_arrays(usize n, Allocator* alloc, usize& out_conv_m, bool& out_is
         out_v_freq[k] = c;
         out_v_freq[m - k] = c;
     }
-    fft_kernels::fft_radix2_inplace(out_v_freq.data(), m, out_twiddles.data());
+    detail::c2c_pow2_planned(out_v_freq.data(), m, out_stage_twiddles.data(), false, T(1));
 }
 
 template <typename T, typename Cplx>
@@ -184,29 +260,7 @@ void exec_c2c_core(const PlanView<T, Cplx>& p, Cplx* buf, FftDirection dir, FftN
     const T scale = norm_scale<T>(p.n, dir, norm);
 
     if (p.is_pow2) {
-        if (dir == FftDirection::Forward) {
-            fft_kernels::fft_radix2_inplace(buf, p.n, p.w_fwd);
-            if (scale != T(1)) {
-                for (usize k = 0; k < p.n; ++k) {
-                    buf[k] *= scale;
-                }
-            }
-        } else {
-            for (usize k = 0; k < p.n; ++k) {
-                buf[k].im = -buf[k].im;
-            }
-            fft_kernels::fft_radix2_inplace(buf, p.n, p.w_fwd);
-            if (scale != T(1)) {
-                const T neg_scale = -scale;
-                for (usize k = 0; k < p.n; ++k) {
-                    buf[k] = Cplx(buf[k].re * scale, buf[k].im * neg_scale);
-                }
-            } else {
-                for (usize k = 0; k < p.n; ++k) {
-                    buf[k].im = -buf[k].im;
-                }
-            }
-        }
+        detail::c2c_pow2_planned(buf, p.n, p.stage_tw, dir == FftDirection::Inverse, scale);
         return;
     }
 
@@ -228,26 +282,20 @@ void exec_c2c_core(const PlanView<T, Cplx>& p, Cplx* buf, FftDirection dir, FftN
         }
         mem_zero(work + n, (m - n) * sizeof(Cplx));
 
-        fft_kernels::fft_radix2_inplace(work, m, p.w_fwd);
+        detail::c2c_pow2_planned(work, m, p.stage_tw, false, T(1));
         for (usize i = 0; i < m; ++i) {
             work[i] *= v_freq[i];
         }
-        for (usize i = 0; i < m; ++i) {
-            work[i].im = -work[i].im;
-        }
-        fft_kernels::fft_radix2_inplace(work, m, p.w_fwd);
-
         const T combined_scale = static_cast<T>(as<f64>(scale) / as<f64>(m));
-        const T neg_combined = -combined_scale;
+        detail::c2c_pow2_planned(work, m, p.stage_tw, true, combined_scale);
+
         if (dir == FftDirection::Forward) {
             for (usize k = 0; k < n; ++k) {
-                const Cplx ck(work[k].re * combined_scale, work[k].im * neg_combined);
-                buf[k] = ck * chirp[k];
+                buf[k] = work[k] * chirp[k];
             }
         } else {
             for (usize k = 0; k < n; ++k) {
-                const Cplx ck(work[k].re * combined_scale, work[k].im * neg_combined);
-                buf[k] = conj(ck * chirp[k]);
+                buf[k] = conj(work[k] * chirp[k]);
             }
         }
     };
@@ -263,8 +311,8 @@ void exec_c2c_core(const PlanView<T, Cplx>& p, Cplx* buf, FftDirection dir, FftN
 
 template <typename T, typename Cplx>
 void exec_rfft_slice(const PlanView<T, Cplx>& p, const T* src, usize use_len, usize src_stride, Cplx* dst,
-                     usize dst_stride, bool full_spectrum, FftNormalization norm, T* rfft_re, T* rfft_im,
-                     Cplx* cbuf, Cplx* bluestein_work) noexcept {
+                     usize dst_stride, bool full_spectrum, FftNormalization norm, T* rfft_re, T* rfft_im, T* tmp_re,
+                     T* tmp_im, Cplx* cbuf, Cplx* bluestein_work) noexcept {
     const usize n = p.n;
     if (p.is_pow2 && n >= 4) {
         const usize half = n >> 1;
@@ -291,7 +339,7 @@ void exec_rfft_slice(const PlanView<T, Cplx>& p, const T* src, usize use_len, us
             mem_zero(rfft_im + zero_from, (half - zero_from) * sizeof(T));
         }
 
-        fft_kernels::fft_soa_stages_inplace(rfft_re, rfft_im, half, p.w_half);
+        detail::stockham_soa_stages_planned(rfft_re, rfft_im, half, p.half_stage_tw, tmp_re, tmp_im);
         const T scale = norm_scale<T>(n, FftDirection::Forward, norm);
 
         if (full_spectrum) {
@@ -359,7 +407,7 @@ void exec_rfft_slice(const PlanView<T, Cplx>& p, const T* src, usize use_len, us
 
 template <typename T, typename Cplx>
 void exec_irfft_slice(const PlanView<T, Cplx>& p, const Cplx* half_src, usize src_stride, T* real_dst,
-                      usize dst_stride, FftNormalization norm, T* z_re, T* z_im, Cplx* cbuf,
+                      usize dst_stride, FftNormalization norm, T* z_re, T* z_im, T* tmp_re, T* tmp_im, Cplx* cbuf,
                       Cplx* bluestein_work) noexcept {
     const usize n = p.n;
     if (n == 1) {
@@ -383,7 +431,7 @@ void exec_irfft_slice(const PlanView<T, Cplx>& p, const Cplx* half_src, usize sr
             detail::portable_irfft_untwist_conj(half_src, src_stride, n, p.w_fwd, z_re, z_im);
         }
 
-        fft_kernels::fft_soa_stages_inplace(z_re, z_im, half, p.w_half);
+        detail::stockham_soa_stages_planned(z_re, z_im, half, p.half_stage_tw, tmp_re, tmp_im);
 
         const T post_scale = irfft_packed_post_scale<T>(n, norm);
         if (dst_stride == 1) {
@@ -442,19 +490,17 @@ void exec_plan_rfft_1d(const PlanView<T, Cplx>& p, ArrayRef<T> real_src, MutArra
     KEEL_ASSERT(n > 0 && dst.size() == expected_out);
 
     const usize use_len = keel::min(real_src.size(), n);
-    detail::ScratchScope scratch;
     if (p.is_pow2 && n >= 4) {
-        const usize half = n >> 1;
-        T* rfft_re = scratch.alloc<T>(half);
-        T* rfft_im = scratch.alloc<T>(half);
-        exec_rfft_slice<T, Cplx>(p, real_src.data(), use_len, 1, dst.data(), 1, full_spectrum, norm, rfft_re, rfft_im,
-                                 nullptr, nullptr);
-    } else {
-        Cplx* cbuf = scratch.alloc<Cplx>(n);
-        Cplx* bwork = p.is_pow2 ? nullptr : scratch.alloc<Cplx>(p.conv_m);
-        exec_rfft_slice<T, Cplx>(p, real_src.data(), use_len, 1, dst.data(), 1, full_spectrum, norm, nullptr, nullptr,
-                                 cbuf, bwork);
+        const T scale = norm_scale<T>(n, FftDirection::Forward, norm);
+        detail::rfft_pow2_batch_unit_stride(real_src.data(), use_len, 1, 0, dst.data(), 0, n, p.half_stage_tw,
+                                            p.twist_tw, full_spectrum, scale);
+        return;
     }
+    detail::ScratchScope scratch;
+    Cplx* cbuf = scratch.alloc<Cplx>(n);
+    Cplx* bwork = p.is_pow2 ? nullptr : scratch.alloc<Cplx>(p.conv_m);
+    exec_rfft_slice<T, Cplx>(p, real_src.data(), use_len, 1, dst.data(), 1, full_spectrum, norm, nullptr, nullptr,
+                             nullptr, nullptr, cbuf, bwork);
 }
 
 template <typename T, typename Cplx>
@@ -464,20 +510,24 @@ void exec_plan_irfft_1d(const PlanView<T, Cplx>& p, ArrayRef<Cplx> half_src, Mut
     KEEL_ASSERT(n > 0 && half_src.size() == ((n >> 1) + 1) && real_dst.size() == n);
 
     if (n <= 2) {
-        exec_irfft_slice<T, Cplx>(p, half_src.data(), 1, real_dst.data(), 1, norm, nullptr, nullptr, nullptr, nullptr);
+        exec_irfft_slice<T, Cplx>(p, half_src.data(), 1, real_dst.data(), 1, norm, nullptr, nullptr, nullptr, nullptr,
+                                  nullptr, nullptr);
         return;
     }
 
     detail::ScratchScope scratch;
     if (p.is_pow2) {
         const usize half = n >> 1;
-        T* z_re = scratch.alloc<T>(half);
-        T* z_im = scratch.alloc<T>(half);
-        exec_irfft_slice<T, Cplx>(p, half_src.data(), 1, real_dst.data(), 1, norm, z_re, z_im, nullptr, nullptr);
+        constexpr usize kPad = (sizeof(T) == 8) ? usize{24} : usize{48};
+        const usize stride = half + kPad;
+        T* buf = scratch.alloc<T>(4 * stride);
+        exec_irfft_slice<T, Cplx>(p, half_src.data(), 1, real_dst.data(), 1, norm, buf, buf + stride, buf + 2 * stride,
+                                  buf + 3 * stride, nullptr, nullptr);
     } else {
         Cplx* cbuf = scratch.alloc<Cplx>(n);
         Cplx* bwork = scratch.alloc<Cplx>(p.conv_m);
-        exec_irfft_slice<T, Cplx>(p, half_src.data(), 1, real_dst.data(), 1, norm, nullptr, nullptr, cbuf, bwork);
+        exec_irfft_slice<T, Cplx>(p, half_src.data(), 1, real_dst.data(), 1, norm, nullptr, nullptr, nullptr, nullptr,
+                                  cbuf, bwork);
     }
 }
 
@@ -589,10 +639,30 @@ void exec_plan_batch_rfft(const PlanView<T, Cplx>& p, ArrayRef<T> src, MutArrayR
     const T* src_ptr = src.data();
     Cplx* dst_ptr = dst.data();
 
-    detail::ScratchScope scratch;
     const bool packed_fast = p.is_pow2 && n >= 4;
-    T* rfft_re = packed_fast ? scratch.alloc<T>(n >> 1) : nullptr;
-    T* rfft_im = packed_fast ? scratch.alloc<T>(n >> 1) : nullptr;
+    if (packed_fast && src_stride == 1 && dst_stride == 1 && layout.inner_count == 1) {
+        const T scale = norm_scale<T>(n, FftDirection::Forward, norm);
+        detail::rfft_pow2_batch_unit_stride(src_ptr, use_len, layout.outer_count, layout.outer_src_step, dst_ptr,
+                                            layout.outer_dst_step, n, p.half_stage_tw, p.twist_tw, full_spectrum,
+                                            scale);
+        return;
+    }
+
+    detail::ScratchScope scratch;
+    T* rfft_re = nullptr;
+    T* rfft_im = nullptr;
+    T* tmp_re = nullptr;
+    T* tmp_im = nullptr;
+    if (packed_fast) {
+        const usize half = n >> 1;
+        constexpr usize kPad = (sizeof(T) == 8) ? usize{24} : usize{48};
+        const usize stride = half + kPad;
+        T* buf = scratch.alloc<T>(4 * stride);
+        rfft_re = buf;
+        rfft_im = buf + stride;
+        tmp_re = buf + 2 * stride;
+        tmp_im = buf + 3 * stride;
+    }
     Cplx* cbuf = packed_fast ? nullptr : scratch.alloc<Cplx>(n);
     Cplx* bwork = (!packed_fast && !p.is_pow2) ? scratch.alloc<Cplx>(p.conv_m) : nullptr;
 
@@ -602,7 +672,7 @@ void exec_plan_batch_rfft(const PlanView<T, Cplx>& p, ArrayRef<T> src, MutArrayR
         for (usize i = 0; i < layout.inner_count; ++i) {
             exec_rfft_slice(p, src_ptr + outer_in + i * layout.inner_step, use_len, src_stride,
                             dst_ptr + outer_out + i * layout.inner_step, dst_stride, full_spectrum, norm, rfft_re,
-                            rfft_im, cbuf, bwork);
+                            rfft_im, tmp_re, tmp_im, cbuf, bwork);
         }
     }
 }
@@ -626,8 +696,20 @@ void exec_plan_batch_irfft(const PlanView<T, Cplx>& p, ArrayRef<Cplx> half_src, 
 
     detail::ScratchScope scratch;
     const bool packed_fast = p.is_pow2 && n >= 4;
-    T* z_re = packed_fast ? scratch.alloc<T>(n >> 1) : nullptr;
-    T* z_im = packed_fast ? scratch.alloc<T>(n >> 1) : nullptr;
+    T* z_re = nullptr;
+    T* z_im = nullptr;
+    T* tmp_re = nullptr;
+    T* tmp_im = nullptr;
+    if (packed_fast) {
+        const usize half = n >> 1;
+        constexpr usize kPad = (sizeof(T) == 8) ? usize{24} : usize{48};
+        const usize stride = half + kPad;
+        T* buf = scratch.alloc<T>(4 * stride);
+        z_re = buf;
+        z_im = buf + stride;
+        tmp_re = buf + 2 * stride;
+        tmp_im = buf + 3 * stride;
+    }
     Cplx* cbuf = (!packed_fast && n > 2) ? scratch.alloc<Cplx>(n) : nullptr;
     Cplx* bwork = (!packed_fast && n > 2) ? scratch.alloc<Cplx>(p.conv_m) : nullptr;
 
@@ -636,7 +718,8 @@ void exec_plan_batch_irfft(const PlanView<T, Cplx>& p, ArrayRef<Cplx> half_src, 
         const usize outer_out = o * layout.outer_dst_step;
         for (usize i = 0; i < layout.inner_count; ++i) {
             exec_irfft_slice(p, src_ptr + outer_in + i * layout.inner_step, src_stride,
-                             dst_ptr + outer_out + i * layout.inner_step, dst_stride, norm, z_re, z_im, cbuf, bwork);
+                             dst_ptr + outer_out + i * layout.inner_step, dst_stride, norm, z_re, z_im, tmp_re, tmp_im,
+                             cbuf, bwork);
         }
     }
 }
@@ -660,8 +743,20 @@ void exec_plan_batch_symmetric_ifft(const PlanView<T, Cplx>& p, ArrayRef<Cplx> s
     detail::ScratchScope scratch;
     Cplx* half_buf = (copy_bins < half_bins) ? scratch.alloc<Cplx>(half_bins) : nullptr;
     const bool packed_fast = p.is_pow2 && n >= 4;
-    T* z_re = packed_fast ? scratch.alloc<T>(n >> 1) : nullptr;
-    T* z_im = packed_fast ? scratch.alloc<T>(n >> 1) : nullptr;
+    T* z_re = nullptr;
+    T* z_im = nullptr;
+    T* tmp_re = nullptr;
+    T* tmp_im = nullptr;
+    if (packed_fast) {
+        const usize half = n >> 1;
+        constexpr usize kPad = (sizeof(T) == 8) ? usize{24} : usize{48};
+        const usize stride = half + kPad;
+        T* buf = scratch.alloc<T>(4 * stride);
+        z_re = buf;
+        z_im = buf + stride;
+        tmp_re = buf + 2 * stride;
+        tmp_im = buf + 3 * stride;
+    }
     Cplx* cbuf = (!packed_fast && n > 2) ? scratch.alloc<Cplx>(n) : nullptr;
     Cplx* bwork = (!packed_fast && n > 2) ? scratch.alloc<Cplx>(p.conv_m) : nullptr;
 
@@ -673,7 +768,7 @@ void exec_plan_batch_symmetric_ifft(const PlanView<T, Cplx>& p, ArrayRef<Cplx> s
             T* out_s = dst_ptr + outer_out + i * layout.inner_step;
 
             if (copy_bins >= half_bins) {
-                exec_irfft_slice(p, in_s, src_stride, out_s, dst_stride, norm, z_re, z_im, cbuf, bwork);
+                exec_irfft_slice(p, in_s, src_stride, out_s, dst_stride, norm, z_re, z_im, tmp_re, tmp_im, cbuf, bwork);
             } else {
                 if (src_stride == 1) {
                     if (copy_bins > 0) {
@@ -685,33 +780,41 @@ void exec_plan_batch_symmetric_ifft(const PlanView<T, Cplx>& p, ArrayRef<Cplx> s
                     }
                 }
                 mem_zero(half_buf + copy_bins, (half_bins - copy_bins) * sizeof(Cplx));
-                exec_irfft_slice(p, half_buf, 1, out_s, dst_stride, norm, z_re, z_im, cbuf, bwork);
+                exec_irfft_slice(p, half_buf, 1, out_s, dst_stride, norm, z_re, z_im, tmp_re, tmp_im, cbuf, bwork);
             }
         }
     }
 }
 
-[[nodiscard]] PlanView<f64, c64> make_view(const FftPlan1D& plan, usize conv_m, const c64* w_half,
-                                                 const c64* chirp, const c64* v_freq) noexcept {
+[[nodiscard]] PlanView<f64, c64> make_view(const FftPlan1D& plan, usize conv_m, const c64* w_half, const f64* stage_tw,
+                                           const f64* half_stage_tw, const f64* twist_tw, const c64* chirp,
+                                           const c64* v_freq) noexcept {
     return PlanView<f64, c64>{
         .n = plan.size(),
         .conv_m = conv_m,
         .is_pow2 = plan.is_power_of_two(),
         .w_fwd = plan.twiddles().data(),
         .w_half = w_half,
+        .stage_tw = stage_tw,
+        .half_stage_tw = half_stage_tw,
+        .twist_tw = twist_tw,
         .chirp = chirp,
         .v_freq = v_freq,
     };
 }
 
 [[nodiscard]] PlanView<f32, c32> make_view(const FftPlan1DF32& plan, usize conv_m, const c32* w_half,
-                                                 const c32* chirp, const c32* v_freq) noexcept {
+                                           const f32* stage_tw, const f32* half_stage_tw, const f32* twist_tw,
+                                           const c32* chirp, const c32* v_freq) noexcept {
     return PlanView<f32, c32>{
         .n = plan.size(),
         .conv_m = conv_m,
         .is_pow2 = plan.is_power_of_two(),
         .w_fwd = plan.twiddles().data(),
         .w_half = w_half,
+        .stage_tw = stage_tw,
+        .half_stage_tw = half_stage_tw,
+        .twist_tw = twist_tw,
         .chirp = chirp,
         .v_freq = v_freq,
     };
@@ -760,7 +863,8 @@ Result<FftPlan1D> FftPlan1D::create(usize n, Allocator* alloc) {
     FftPlan1D plan;
     plan.m_n = n;
     init_plan_arrays<f64, c64>(n, alloc, plan.m_conv_m, plan.m_is_pow2, plan.m_twiddles, plan.m_half_twiddles,
-                                     plan.m_chirp, plan.m_v_freq);
+                               plan.m_stage_twiddles, plan.m_half_stage_twiddles, plan.m_twist_twiddles, plan.m_chirp,
+                               plan.m_v_freq);
     return plan;
 }
 
@@ -772,6 +876,9 @@ FftPlan1D FftPlan1D::clone(Allocator* alloc) const {
     copy.m_is_pow2 = m_is_pow2;
     copy.m_twiddles = m_twiddles.clone(dst_alloc);
     copy.m_half_twiddles = m_half_twiddles.clone(dst_alloc);
+    copy.m_stage_twiddles = m_stage_twiddles.clone(dst_alloc);
+    copy.m_half_stage_twiddles = m_half_stage_twiddles.clone(dst_alloc);
+    copy.m_twist_twiddles = m_twist_twiddles.clone(dst_alloc);
     copy.m_chirp = m_chirp.clone(dst_alloc);
     copy.m_v_freq = m_v_freq.clone(dst_alloc);
     return copy;
@@ -779,67 +886,78 @@ FftPlan1D FftPlan1D::clone(Allocator* alloc) const {
 
 void FftPlan1D::exec_inplace(MutArrayRef<c64> buf, FftDirection dir, FftNormalization norm) const noexcept {
     KEEL_ASSERT(m_n > 0 && buf.size() == m_n);
-    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_chirp.data(), m_v_freq.data());
+    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_stage_twiddles.data(),
+                                m_half_stage_twiddles.data(), m_twist_twiddles.data(), m_chirp.data(), m_v_freq.data());
     exec_c2c_core<f64, c64>(view, buf.data(), dir, norm, nullptr);
 }
 
 void FftPlan1D::exec(ArrayRef<c64> src, MutArrayRef<c64> dst, FftDirection dir,
                      FftNormalization norm) const noexcept {
-    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_chirp.data(), m_v_freq.data());
+    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_stage_twiddles.data(),
+                                m_half_stage_twiddles.data(), m_twist_twiddles.data(), m_chirp.data(), m_v_freq.data());
     exec_plan_1d(view, src, dst, dir, norm);
 }
 
 void FftPlan1D::exec_rfft(ArrayRef<f64> real_src, MutArrayRef<c64> half_spectrum_dst,
                           FftNormalization norm) const noexcept {
-    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_chirp.data(), m_v_freq.data());
+    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_stage_twiddles.data(),
+                                m_half_stage_twiddles.data(), m_twist_twiddles.data(), m_chirp.data(), m_v_freq.data());
     exec_plan_rfft_1d(view, real_src, half_spectrum_dst, false, norm);
 }
 
 void FftPlan1D::exec_real_to_complex(ArrayRef<f64> real_src, MutArrayRef<c64> full_dst,
                                      FftNormalization norm) const noexcept {
-    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_chirp.data(), m_v_freq.data());
+    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_stage_twiddles.data(),
+                                m_half_stage_twiddles.data(), m_twist_twiddles.data(), m_chirp.data(), m_v_freq.data());
     exec_plan_rfft_1d(view, real_src, full_dst, true, norm);
 }
 
 void FftPlan1D::exec_irfft(ArrayRef<c64> half_spectrum_src, MutArrayRef<f64> real_dst,
                            FftNormalization norm) const noexcept {
-    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_chirp.data(), m_v_freq.data());
+    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_stage_twiddles.data(),
+                                m_half_stage_twiddles.data(), m_twist_twiddles.data(), m_chirp.data(), m_v_freq.data());
     exec_plan_irfft_1d(view, half_spectrum_src, real_dst, norm);
 }
 
 void FftPlan1D::exec_symmetric_ifft(ArrayRef<c64> src, MutArrayRef<f64> real_dst,
                                     FftNormalization norm) const noexcept {
-    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_chirp.data(), m_v_freq.data());
+    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_stage_twiddles.data(),
+                                m_half_stage_twiddles.data(), m_twist_twiddles.data(), m_chirp.data(), m_v_freq.data());
     exec_plan_symmetric_ifft_1d(view, src, real_dst, norm);
 }
 
 void FftPlan1D::exec_batch(ArrayRef<c64> src, MutArrayRef<c64> dst, const FftBatchLayout& layout,
                            FftDirection dir, FftNormalization norm) const noexcept {
-    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_chirp.data(), m_v_freq.data());
+    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_stage_twiddles.data(),
+                                m_half_stage_twiddles.data(), m_twist_twiddles.data(), m_chirp.data(), m_v_freq.data());
     exec_plan_batch_c2c(view, src, dst, layout, dir, norm);
 }
 
 void FftPlan1D::exec_batch_real(ArrayRef<f64> src, MutArrayRef<c64> dst, const FftBatchLayout& layout,
                                 FftNormalization norm) const noexcept {
-    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_chirp.data(), m_v_freq.data());
+    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_stage_twiddles.data(),
+                                m_half_stage_twiddles.data(), m_twist_twiddles.data(), m_chirp.data(), m_v_freq.data());
     exec_plan_batch_rfft(view, src, dst, layout, true, norm);
 }
 
 void FftPlan1D::exec_batch_rfft(ArrayRef<f64> src, MutArrayRef<c64> half_dst, const FftBatchLayout& layout,
                                 FftNormalization norm) const noexcept {
-    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_chirp.data(), m_v_freq.data());
+    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_stage_twiddles.data(),
+                                m_half_stage_twiddles.data(), m_twist_twiddles.data(), m_chirp.data(), m_v_freq.data());
     exec_plan_batch_rfft(view, src, half_dst, layout, false, norm);
 }
 
 void FftPlan1D::exec_batch_irfft(ArrayRef<c64> half_src, MutArrayRef<f64> dst, const FftBatchLayout& layout,
                                  FftNormalization norm) const noexcept {
-    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_chirp.data(), m_v_freq.data());
+    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_stage_twiddles.data(),
+                                m_half_stage_twiddles.data(), m_twist_twiddles.data(), m_chirp.data(), m_v_freq.data());
     exec_plan_batch_irfft(view, half_src, dst, layout, norm);
 }
 
 void FftPlan1D::exec_batch_symmetric_ifft(ArrayRef<c64> src, MutArrayRef<f64> dst, const FftBatchLayout& layout,
                                           FftNormalization norm) const noexcept {
-    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_chirp.data(), m_v_freq.data());
+    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_stage_twiddles.data(),
+                                m_half_stage_twiddles.data(), m_twist_twiddles.data(), m_chirp.data(), m_v_freq.data());
     exec_plan_batch_symmetric_ifft(view, src, dst, layout, norm);
 }
 
@@ -854,7 +972,8 @@ Result<FftPlan1DF32> FftPlan1DF32::create(usize n, Allocator* alloc) {
     FftPlan1DF32 plan;
     plan.m_n = n;
     init_plan_arrays<f32, c32>(n, alloc, plan.m_conv_m, plan.m_is_pow2, plan.m_twiddles, plan.m_half_twiddles,
-                                     plan.m_chirp, plan.m_v_freq);
+                               plan.m_stage_twiddles, plan.m_half_stage_twiddles, plan.m_twist_twiddles, plan.m_chirp,
+                               plan.m_v_freq);
     return plan;
 }
 
@@ -866,6 +985,9 @@ FftPlan1DF32 FftPlan1DF32::clone(Allocator* alloc) const {
     copy.m_is_pow2 = m_is_pow2;
     copy.m_twiddles = m_twiddles.clone(dst_alloc);
     copy.m_half_twiddles = m_half_twiddles.clone(dst_alloc);
+    copy.m_stage_twiddles = m_stage_twiddles.clone(dst_alloc);
+    copy.m_half_stage_twiddles = m_half_stage_twiddles.clone(dst_alloc);
+    copy.m_twist_twiddles = m_twist_twiddles.clone(dst_alloc);
     copy.m_chirp = m_chirp.clone(dst_alloc);
     copy.m_v_freq = m_v_freq.clone(dst_alloc);
     return copy;
@@ -873,67 +995,78 @@ FftPlan1DF32 FftPlan1DF32::clone(Allocator* alloc) const {
 
 void FftPlan1DF32::exec_inplace(MutArrayRef<c32> buf, FftDirection dir, FftNormalization norm) const noexcept {
     KEEL_ASSERT(m_n > 0 && buf.size() == m_n);
-    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_chirp.data(), m_v_freq.data());
+    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_stage_twiddles.data(),
+                                m_half_stage_twiddles.data(), m_twist_twiddles.data(), m_chirp.data(), m_v_freq.data());
     exec_c2c_core<f32, c32>(view, buf.data(), dir, norm, nullptr);
 }
 
 void FftPlan1DF32::exec(ArrayRef<c32> src, MutArrayRef<c32> dst, FftDirection dir,
                         FftNormalization norm) const noexcept {
-    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_chirp.data(), m_v_freq.data());
+    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_stage_twiddles.data(),
+                                m_half_stage_twiddles.data(), m_twist_twiddles.data(), m_chirp.data(), m_v_freq.data());
     exec_plan_1d(view, src, dst, dir, norm);
 }
 
 void FftPlan1DF32::exec_rfft(ArrayRef<f32> real_src, MutArrayRef<c32> half_spectrum_dst,
                              FftNormalization norm) const noexcept {
-    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_chirp.data(), m_v_freq.data());
+    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_stage_twiddles.data(),
+                                m_half_stage_twiddles.data(), m_twist_twiddles.data(), m_chirp.data(), m_v_freq.data());
     exec_plan_rfft_1d(view, real_src, half_spectrum_dst, false, norm);
 }
 
 void FftPlan1DF32::exec_real_to_complex(ArrayRef<f32> real_src, MutArrayRef<c32> full_dst,
                                         FftNormalization norm) const noexcept {
-    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_chirp.data(), m_v_freq.data());
+    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_stage_twiddles.data(),
+                                m_half_stage_twiddles.data(), m_twist_twiddles.data(), m_chirp.data(), m_v_freq.data());
     exec_plan_rfft_1d(view, real_src, full_dst, true, norm);
 }
 
 void FftPlan1DF32::exec_irfft(ArrayRef<c32> half_spectrum_src, MutArrayRef<f32> real_dst,
                               FftNormalization norm) const noexcept {
-    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_chirp.data(), m_v_freq.data());
+    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_stage_twiddles.data(),
+                                m_half_stage_twiddles.data(), m_twist_twiddles.data(), m_chirp.data(), m_v_freq.data());
     exec_plan_irfft_1d(view, half_spectrum_src, real_dst, norm);
 }
 
 void FftPlan1DF32::exec_symmetric_ifft(ArrayRef<c32> src, MutArrayRef<f32> real_dst,
                                        FftNormalization norm) const noexcept {
-    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_chirp.data(), m_v_freq.data());
+    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_stage_twiddles.data(),
+                                m_half_stage_twiddles.data(), m_twist_twiddles.data(), m_chirp.data(), m_v_freq.data());
     exec_plan_symmetric_ifft_1d(view, src, real_dst, norm);
 }
 
 void FftPlan1DF32::exec_batch(ArrayRef<c32> src, MutArrayRef<c32> dst, const FftBatchLayout& layout,
                               FftDirection dir, FftNormalization norm) const noexcept {
-    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_chirp.data(), m_v_freq.data());
+    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_stage_twiddles.data(),
+                                m_half_stage_twiddles.data(), m_twist_twiddles.data(), m_chirp.data(), m_v_freq.data());
     exec_plan_batch_c2c(view, src, dst, layout, dir, norm);
 }
 
 void FftPlan1DF32::exec_batch_real(ArrayRef<f32> src, MutArrayRef<c32> dst, const FftBatchLayout& layout,
                                    FftNormalization norm) const noexcept {
-    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_chirp.data(), m_v_freq.data());
+    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_stage_twiddles.data(),
+                                m_half_stage_twiddles.data(), m_twist_twiddles.data(), m_chirp.data(), m_v_freq.data());
     exec_plan_batch_rfft(view, src, dst, layout, true, norm);
 }
 
 void FftPlan1DF32::exec_batch_rfft(ArrayRef<f32> src, MutArrayRef<c32> half_dst, const FftBatchLayout& layout,
                                    FftNormalization norm) const noexcept {
-    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_chirp.data(), m_v_freq.data());
+    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_stage_twiddles.data(),
+                                m_half_stage_twiddles.data(), m_twist_twiddles.data(), m_chirp.data(), m_v_freq.data());
     exec_plan_batch_rfft(view, src, half_dst, layout, false, norm);
 }
 
 void FftPlan1DF32::exec_batch_irfft(ArrayRef<c32> half_src, MutArrayRef<f32> dst, const FftBatchLayout& layout,
                                     FftNormalization norm) const noexcept {
-    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_chirp.data(), m_v_freq.data());
+    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_stage_twiddles.data(),
+                                m_half_stage_twiddles.data(), m_twist_twiddles.data(), m_chirp.data(), m_v_freq.data());
     exec_plan_batch_irfft(view, half_src, dst, layout, norm);
 }
 
 void FftPlan1DF32::exec_batch_symmetric_ifft(ArrayRef<c32> src, MutArrayRef<f32> dst,
                                              const FftBatchLayout& layout, FftNormalization norm) const noexcept {
-    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_chirp.data(), m_v_freq.data());
+    const auto view = make_view(*this, m_conv_m, m_half_twiddles.data(), m_stage_twiddles.data(),
+                                m_half_stage_twiddles.data(), m_twist_twiddles.data(), m_chirp.data(), m_v_freq.data());
     exec_plan_batch_symmetric_ifft(view, src, dst, layout, norm);
 }
 

@@ -62,6 +62,7 @@ if(KEEL_FFT_WITH_HIGHWAY)
         src/fft_r4_highway.cpp
         src/fft_r4_soa_highway.cpp
         src/fft_stockham_highway.cpp
+        src/fft_stockham_soa_highway.cpp
         src/fft_twist_highway.cpp
     )
 else()
