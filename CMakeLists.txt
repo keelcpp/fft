@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(keel_fft VERSION 0.1.0 LANGUAGES CXX)
+project(keel_fft VERSION 1.0.0 LANGUAGES CXX)
 
 option(KEEL_FFT_WITH_HIGHWAY "Enable Google Highway SIMD acceleration in keel_fft" ON)
 option(KEEL_FFT_NO_EXCEPTIONS_RTTI "Compile keel_fft without C++ exceptions and RTTI" OFF)
@@ -18,7 +18,7 @@ if(NOT TARGET keel::keel)
     FetchContent_Declare(
         keel
         GIT_REPOSITORY https://github.com/keelcpp/keel.git
-        GIT_TAG        [main 09b2db0] Standardize keel core API 1.0  16 files changed, 202 insertions(+), 229 deletions(-) PUSHED keel -> 09b2db03456bb1ca0f59d2fdd08c4ba3b3ed7623 09b2db03456bb1ca0f59d2fdd08c4ba3b3ed7623
+        GIT_TAG        190d26cd7c07543d6b75b7e0275ae36bb18bc8d0
     )
     FetchContent_MakeAvailable(keel)
 endif()
@@ -34,7 +34,7 @@ if(KEEL_FFT_WITH_HIGHWAY)
         include(FetchContent)
         set(HWY_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
         set(HWY_ENABLE_EXAMPLES OFF CACHE BOOL "" FORCE)
-        set(HWY_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+        set(HWY_ENABLE_INSTALL ON CACHE BOOL "" FORCE)
         set(HWY_ENABLE_CONTRIB OFF CACHE BOOL "" FORCE)
         set(_keel_fft_saved_warn_deprecated "${CMAKE_WARN_DEPRECATED}")
         set(CMAKE_WARN_DEPRECATED OFF CACHE BOOL "" FORCE)
@@ -71,7 +71,7 @@ add_library(keel::fft ALIAS keel_fft)
 
 target_link_libraries(keel_fft PUBLIC keel::keel)
 if(KEEL_FFT_WITH_HIGHWAY)
-    target_link_libraries(keel_fft PRIVATE $<BUILD_INTERFACE:hwy>)
+    target_link_libraries(keel_fft PRIVATE hwy)
     target_compile_definitions(keel_fft PRIVATE KEEL_FFT_WITH_HIGHWAY=1)
     get_target_property(_keel_fft_hwy_inc hwy INTERFACE_INCLUDE_DIRECTORIES)
     if(_keel_fft_hwy_inc)

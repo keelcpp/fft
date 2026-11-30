@@ -1059,12 +1059,12 @@ template <typename T, IsMdLayout Layout>
     if constexpr (IsSame<Layout, LayoutLeft>) {
         for (usize c = 0; c < cols; ++c) {
             const usize src_c = (c + pc < cols) ? (c + pc) : (c + pc - cols);
-            (void)fftshift_1d<T>(src_flat.slice(src_c * rows, rows), dst_flat.slice(c * rows, rows));
+            KEEL_ASSERT(fftshift_1d<T>(src_flat.slice(src_c * rows, rows), dst_flat.slice(c * rows, rows)).is_ok());
         }
     } else {
         for (usize r = 0; r < rows; ++r) {
             const usize src_r = (r + pr < rows) ? (r + pr) : (r + pr - rows);
-            (void)fftshift_1d<T>(src_flat.slice(src_r * cols, cols), dst_flat.slice(r * cols, cols));
+            KEEL_ASSERT(fftshift_1d<T>(src_flat.slice(src_r * cols, cols), dst_flat.slice(r * cols, cols)).is_ok());
         }
     }
     return Error::ok();
@@ -1094,12 +1094,12 @@ template <typename T, IsMdLayout Layout>
     if constexpr (IsSame<Layout, LayoutLeft>) {
         for (usize c = 0; c < cols; ++c) {
             const usize src_c = (c + pc < cols) ? (c + pc) : (c + pc - cols);
-            (void)ifftshift_1d<T>(src_flat.slice(src_c * rows, rows), dst_flat.slice(c * rows, rows));
+            KEEL_ASSERT(ifftshift_1d<T>(src_flat.slice(src_c * rows, rows), dst_flat.slice(c * rows, rows)).is_ok());
         }
     } else {
         for (usize r = 0; r < rows; ++r) {
             const usize src_r = (r + pr < rows) ? (r + pr) : (r + pr - rows);
-            (void)ifftshift_1d<T>(src_flat.slice(src_r * cols, cols), dst_flat.slice(r * cols, cols));
+            KEEL_ASSERT(ifftshift_1d<T>(src_flat.slice(src_r * cols, cols), dst_flat.slice(r * cols, cols)).is_ok());
         }
     }
     return Error::ok();
