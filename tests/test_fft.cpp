@@ -163,8 +163,8 @@ void test_complex_and_shift() {
     const i32 even_expected[6] = {3, 4, 5, 0, 1, 2};
     i32 even_shifted[6]{};
     i32 even_back[6]{};
-    fftshift_1d<i32>(even_in, even_shifted);
-    ifftshift_1d<i32>(even_shifted, even_back);
+    TEST_CHECK(fftshift_1d<i32>(even_in, even_shifted).is_ok());
+    TEST_CHECK(ifftshift_1d<i32>(even_shifted, even_back).is_ok());
     for (usize i = 0; i < 6; ++i) {
         TEST_CHECK(even_shifted[i] == even_expected[i]);
         TEST_CHECK(even_back[i] == even_in[i]);
@@ -174,24 +174,25 @@ void test_complex_and_shift() {
     const i32 odd_expected[5] = {3, 4, 0, 1, 2};
     i32 odd_shifted[5]{};
     i32 odd_back[5]{};
-    fftshift_1d<i32>(odd_in, odd_shifted);
-    ifftshift_1d<i32>(odd_shifted, odd_back);
+    TEST_CHECK(fftshift_1d<i32>(odd_in, odd_shifted).is_ok());
+    TEST_CHECK(ifftshift_1d<i32>(odd_shifted, odd_back).is_ok());
     for (usize i = 0; i < 5; ++i) {
         TEST_CHECK(odd_shifted[i] == odd_expected[i]);
         TEST_CHECK(odd_back[i] == odd_in[i]);
     }
+    TEST_CHECK(fftshift_1d<i32>(even_in, odd_shifted).code == ErrorCode::InvalidArgument);
 
     // Empty no-op safety
     ArrayRef<c64> empty64{};
     MutArrayRef<c64> mut_empty64{};
-    fft_1d_inplace(mut_empty64);
-    ifft_1d_inplace(mut_empty64);
-    fft_1d(empty64, mut_empty64);
-    ifft_1d(empty64, mut_empty64);
+    TEST_CHECK(fft_1d_inplace(mut_empty64).is_ok());
+    TEST_CHECK(ifft_1d_inplace(mut_empty64).is_ok());
+    TEST_CHECK(fft_1d(empty64, mut_empty64).is_ok());
+    TEST_CHECK(ifft_1d(empty64, mut_empty64).is_ok());
     ArrayRef<f64> empty_r64{};
     MutArrayRef<f64> mut_empty_r64{};
-    rfft_1d(empty_r64, mut_empty64);
-    irfft_1d(empty64, mut_empty_r64, 0);
+    TEST_CHECK(rfft_1d(empty_r64, mut_empty64).is_ok());
+    TEST_CHECK(irfft_1d(empty64, 0, mut_empty_r64).is_ok());
     TEST_CHECK(true);
 }
 
@@ -220,30 +221,30 @@ void test_power_of_two_and_low_level_kernels() {
 
         // 1. High-level stateless f64 forward + inverse + round-trip
         Array<c64> work64 = in64.clone();
-        fft_1d_inplace(work64);
+        TEST_CHECK(fft_1d_inplace(work64).is_ok());
         TEST_CHECK(max_abs_diff_c64(work64, ref_fwd64) < 1e-11);
-        ifft_1d_inplace(work64);
+        TEST_CHECK(ifft_1d_inplace(work64).is_ok());
         TEST_CHECK(max_abs_diff_c64(work64, in64) < 1e-11);
 
         Array<c64> inv_direct64(n);
-        ifft_1d(in64, inv_direct64);
+        TEST_CHECK(ifft_1d(in64, inv_direct64).is_ok());
         TEST_CHECK(max_abs_diff_c64(inv_direct64, ref_inv64) < 1e-11);
 
         // Ortho normalization round-trip
         Array<c64> ortho64(n);
-        fft_1d(in64, ortho64, FftNormalization::Ortho);
+        TEST_CHECK(fft_1d(in64, FftNormalization::Ortho, ortho64).is_ok());
         const Array<c64> ref_ortho = naive_dft(in64, FftDirection::Forward, FftNormalization::Ortho);
         TEST_CHECK(max_abs_diff_c64(ortho64, ref_ortho) < 1e-11);
-        ifft_1d_inplace(ortho64, FftNormalization::Ortho);
+        TEST_CHECK(ifft_1d_inplace(ortho64, FftNormalization::Ortho).is_ok());
         TEST_CHECK(max_abs_diff_c64(ortho64, in64) < 1e-11);
 
         // 2. High-level stateless f32 forward + inverse round-trip
         // Relative to DFT magnitude (which grows like sqrt(N)), keep strict < 1e-4 bound
         const f64 tol32 = (n <= 1024) ? 5e-5 : 1e-4;
         Array<c32> work32 = in32.clone();
-        fft_1d_inplace(work32);
+        TEST_CHECK(fft_1d_inplace(work32).is_ok());
         TEST_CHECK(max_abs_diff_c32_vs_c64(work32, ref_fwd32) < tol32);
-        ifft_1d_inplace(work32);
+        TEST_CHECK(ifft_1d_inplace(work32).is_ok());
         TEST_CHECK(max_abs_diff_c32(work32, in32) < 1e-5);
 
         // 3. Explicit FftPlan1D / FftPlan1DF32 unnormalized & ortho checks (f64 & f32)
@@ -251,17 +252,17 @@ void test_power_of_two_and_low_level_kernels() {
             auto p64 = FftPlan1D::create(n);
             TEST_CHECK(p64.is_ok() && p64->is_power_of_two() && p64->is_smooth());
             Array<c64> b64 = in64.clone();
-            p64->exec_inplace(b64, FftDirection::Forward, FftNormalization::None);
+            TEST_CHECK(p64->exec_inplace(b64, FftDirection::Forward, FftNormalization::None).is_ok());
             TEST_CHECK(max_abs_diff_c64(b64, ref_fwd64) < 1e-11);
-            p64->exec_inplace(b64, FftDirection::Inverse, FftNormalization::Backward);
+            TEST_CHECK(p64->exec_inplace(b64, FftDirection::Inverse, FftNormalization::Backward).is_ok());
             TEST_CHECK(max_abs_diff_c64(b64, in64) < 1e-11);
 
             auto p32 = FftPlan1DF32::create(n);
             TEST_CHECK(p32.is_ok() && p32->is_power_of_two() && p32->is_smooth());
             Array<c32> b32 = in32.clone();
-            p32->exec_inplace(b32, FftDirection::Forward, FftNormalization::None);
+            TEST_CHECK(p32->exec_inplace(b32, FftDirection::Forward, FftNormalization::None).is_ok());
             TEST_CHECK(max_abs_diff_c32_vs_c64(b32, ref_fwd32) < tol32);
-            p32->exec_inplace(b32, FftDirection::Inverse, FftNormalization::Backward);
+            TEST_CHECK(p32->exec_inplace(b32, FftDirection::Inverse, FftNormalization::Backward).is_ok());
             TEST_CHECK(max_abs_diff_c32(b32, in32) < 1e-5);
         }
     }
@@ -280,15 +281,15 @@ void test_power_of_two_and_low_level_kernels() {
 
         Array<c64> a64 = x64.clone();
         Array<c64> b64(n);
-        fft_1d_inplace(a64, FftNormalization::Ortho);
-        fft_1d(x64, b64, FftNormalization::Ortho);
+        TEST_CHECK(fft_1d_inplace(a64, FftNormalization::Ortho).is_ok());
+        TEST_CHECK(fft_1d(x64, FftNormalization::Ortho, b64).is_ok());
         TEST_CHECK(max_abs_diff_c64(a64, b64) < 1e-12);
-        ifft_1d_inplace(a64, FftNormalization::Ortho);
+        TEST_CHECK(ifft_1d_inplace(a64, FftNormalization::Ortho).is_ok());
         TEST_CHECK(max_abs_diff_c64(a64, x64) < 1e-11);
 
         Array<c32> a32 = x32.clone();
-        fft_1d_inplace(a32);
-        ifft_1d_inplace(a32);
+        TEST_CHECK(fft_1d_inplace(a32).is_ok());
+        TEST_CHECK(ifft_1d_inplace(a32).is_ok());
         TEST_CHECK(max_abs_diff_c32(a32, x32) < 1e-5);
     }
 }
@@ -314,30 +315,30 @@ void test_bluestein_arbitrary_lengths_and_padding() {
         const Array<c64> ref_fwd32 = naive_dft(in32_as_64, FftDirection::Forward);
 
         Array<c64> out64(n);
-        fft_1d(in64, out64);
+        TEST_CHECK(fft_1d(in64, out64).is_ok());
         TEST_CHECK(max_abs_diff_c64(out64, ref_fwd64) < 1e-11);
 
         Array<c64> back64(n);
-        ifft_1d(out64, back64);
+        TEST_CHECK(ifft_1d(out64, back64).is_ok());
         TEST_CHECK(max_abs_diff_c64(back64, in64) < 1e-11);
 
         Array<c64> inv64(n);
-        ifft_1d(in64, inv64);
+        TEST_CHECK(ifft_1d(in64, inv64).is_ok());
         TEST_CHECK(max_abs_diff_c64(inv64, ref_inv64) < 1e-11);
 
         // Ortho round-trip on non-pow2
         Array<c64> ortho64 = in64.clone();
-        fft_1d_inplace(ortho64, FftNormalization::Ortho);
-        ifft_1d_inplace(ortho64, FftNormalization::Ortho);
+        TEST_CHECK(fft_1d_inplace(ortho64, FftNormalization::Ortho).is_ok());
+        TEST_CHECK(ifft_1d_inplace(ortho64, FftNormalization::Ortho).is_ok());
         TEST_CHECK(max_abs_diff_c64(ortho64, in64) < 1e-11);
 
         // f32 Bluestein forward + inverse round-trip
         Array<c32> out32(n);
-        fft_1d(in32, out32);
+        TEST_CHECK(fft_1d(in32, out32).is_ok());
         TEST_CHECK(max_abs_diff_c32_vs_c64(out32, ref_fwd32) < 1e-4);
 
         Array<c32> back32(n);
-        ifft_1d(out32, back32);
+        TEST_CHECK(ifft_1d(out32, back32).is_ok());
         TEST_CHECK(max_abs_diff_c32(back32, in32) < 2e-5);
     }
 
@@ -355,8 +356,8 @@ void test_bluestein_arbitrary_lengths_and_padding() {
         const Array<c64> ref_i = naive_dft(padded, FftDirection::Inverse);
 
         Array<c64> got_f(dst_n), got_i(dst_n);
-        fft_1d(short_in, got_f);
-        ifft_1d(short_in, got_i);
+        TEST_CHECK(fft_1d(short_in, got_f).is_ok());
+        TEST_CHECK(ifft_1d(short_in, got_i).is_ok());
         TEST_CHECK(max_abs_diff_c64(got_f, ref_f) < 1e-11);
         TEST_CHECK(max_abs_diff_c64(got_i, ref_i) < 1e-11);
     }
@@ -385,7 +386,7 @@ void test_real_fft_and_irfft() {
 
         // f64 fft_1d_real (full N) + rfft_1d (n/2 + 1) + irfft_1d + ifft_1d_symmetric
         Array<c64> full64(n);
-        fft_1d_real(r64, full64);
+        TEST_CHECK(fft_1d_real(r64, full64).is_ok());
         TEST_CHECK(max_abs_diff_c64(full64, ref64) < 1e-11);
         TEST_CHECK(full64[0].im == 0.0);
         if ((n & 1u) == 0u) {
@@ -393,11 +394,11 @@ void test_real_fft_and_irfft() {
         }
 
         Array<c64> half64(half_bins);
-        rfft_1d(r64, half64);
+        TEST_CHECK(rfft_1d(r64, half64).is_ok());
         TEST_CHECK(max_abs_diff_c64(half64, ArrayRef<c64>(ref64).slice(0, half_bins)) < 1e-11);
 
         Array<f64> rec64(n);
-        irfft_1d(half64, rec64, n);
+        TEST_CHECK(irfft_1d(half64, n, rec64).is_ok());
         TEST_CHECK(max_abs_diff_f64(rec64, r64) < 1e-11);
 
         // Perturb upper conjugate half & DC/Nyquist imag before symmetric ifft: lower half must win
@@ -408,31 +409,31 @@ void test_real_fft_and_irfft() {
             noisy_sym64[k] = c64(123.0, -456.0);
         }
         Array<f64> sym_rec64(n);
-        ifft_1d_symmetric(noisy_sym64, sym_rec64);
+        TEST_CHECK(ifft_1d_symmetric(noisy_sym64, sym_rec64).is_ok());
         TEST_CHECK(max_abs_diff_f64(sym_rec64, r64) < 1e-11);
 
         // Ortho rfft/irfft round-trip
         Array<c64> half_ortho64(half_bins);
-        rfft_1d(r64, half_ortho64, FftNormalization::Ortho);
+        TEST_CHECK(rfft_1d(r64, FftNormalization::Ortho, half_ortho64).is_ok());
         Array<f64> rec_ortho64(n);
-        irfft_1d(half_ortho64, rec_ortho64, n, FftNormalization::Ortho);
+        TEST_CHECK(irfft_1d(half_ortho64, n, FftNormalization::Ortho, rec_ortho64).is_ok());
         TEST_CHECK(max_abs_diff_f64(rec_ortho64, r64) < 1e-11);
 
         // f32 fft_1d_real + rfft_1d + irfft_1d + ifft_1d_symmetric
         Array<c32> full32(n);
-        fft_1d_real(r32, full32);
+        TEST_CHECK(fft_1d_real(r32, full32).is_ok());
         TEST_CHECK(max_abs_diff_c32_vs_c64(full32, ref32) < 1e-4);
 
         Array<c32> half32(half_bins);
-        rfft_1d(r32, half32);
+        TEST_CHECK(rfft_1d(r32, half32).is_ok());
         TEST_CHECK(max_abs_diff_c32_vs_c64(half32, ArrayRef<c64>(ref32).slice(0, half_bins)) < 1e-4);
 
         Array<f32> rec32(n);
-        irfft_1d(half32, rec32, n);
+        TEST_CHECK(irfft_1d(half32, n, rec32).is_ok());
         TEST_CHECK(max_abs_diff_f32(rec32, r32) < 2e-5);
 
         Array<f32> sym_rec32(n);
-        ifft_1d_symmetric(full32, sym_rec32);
+        TEST_CHECK(ifft_1d_symmetric(full32, sym_rec32).is_ok());
         TEST_CHECK(max_abs_diff_f32(sym_rec32, r32) < 2e-5);
     }
 
@@ -446,7 +447,7 @@ void test_real_fft_and_irfft() {
         }
         const Array<c64> ref = naive_dft(c_padded, FftDirection::Forward);
         Array<c64> got(32);
-        fft_1d_real(r_short, got);
+        TEST_CHECK(fft_1d_real(r_short, got).is_ok());
         TEST_CHECK(max_abs_diff_c64(got, ref) < 1e-11);
     }
 }
@@ -503,7 +504,9 @@ void test_plans_arena_and_zero_exec_allocations() {
     FftPlan1D plan_blue = keel::move(*p_blue_res);
     TEST_CHECK(plan_blue.size() == 127 && !plan_blue.is_power_of_two());
 
-    FftPlan1D cloned_blue = plan_blue.clone(custom_arena.allocator());
+    auto cloned_blue_res = plan_blue.clone(custom_arena.allocator());
+    TEST_CHECK(cloned_blue_res.is_ok());
+    FftPlan1D cloned_blue = keel::move(*cloned_blue_res);
     TEST_CHECK(cloned_blue.size() == 127 && cloned_blue.allocator() == custom_arena.allocator());
 
     // Pre-allocate work buffers before installing the counting default allocator
@@ -545,18 +548,18 @@ void test_plans_arena_and_zero_exec_allocations() {
     set_default_allocator(&counting);
 
     for (i32 iter = 0; iter < 4; ++iter) {
-        plan_pow2.exec(c512, c512_out, FftDirection::Forward);
-        plan_pow2.exec_inplace(c512_out, FftDirection::Inverse);
-        plan_pow2.exec_rfft(r512, h512);
-        plan_pow2.exec_irfft(h512, r512_out);
+        TEST_CHECK(plan_pow2.exec(c512, FftDirection::Forward, c512_out).is_ok());
+        TEST_CHECK(plan_pow2.exec_inplace(c512_out, FftDirection::Inverse).is_ok());
+        TEST_CHECK(plan_pow2.exec_rfft(r512, h512).is_ok());
+        TEST_CHECK(plan_pow2.exec_irfft(h512, r512_out).is_ok());
 
-        cloned_blue.exec_inplace(c127, FftDirection::Forward);
-        cloned_blue.exec_inplace(c127, FftDirection::Inverse);
-        cloned_blue.exec_rfft(r127, h127);
-        cloned_blue.exec_irfft(h127, r127_out);
+        TEST_CHECK(cloned_blue.exec_inplace(c127, FftDirection::Forward).is_ok());
+        TEST_CHECK(cloned_blue.exec_inplace(c127, FftDirection::Inverse).is_ok());
+        TEST_CHECK(cloned_blue.exec_rfft(r127, h127).is_ok());
+        TEST_CHECK(cloned_blue.exec_irfft(h127, r127_out).is_ok());
 
-        p_f32_res->exec_inplace(c256, FftDirection::Forward);
-        p_f32_res->exec_inplace(c256, FftDirection::Inverse);
+        TEST_CHECK(p_f32_res->exec_inplace(c256, FftDirection::Forward).is_ok());
+        TEST_CHECK(p_f32_res->exec_inplace(c256, FftDirection::Inverse).is_ok());
     }
 
     set_default_allocator(prev_default);
@@ -590,6 +593,9 @@ void test_strided_nd_batches() {
         rtensor32[i] = keel::as<f32>(re);
     }
 
+    TEST_CHECK(FftBatchLayout::from_col_major(dims, 3).is_err());
+    TEST_CHECK(FftBatchLayout::from_row_major(dims, 3).is_err());
+
     // Test both Column-Major and Row-Major across axes 0, 1, 2, with exact, zero-padded (+2 -> 6,8,7 or 8), and truncated (-1) lengths
     for (bool col_major : {true, false}) {
         for (usize axis = 0; axis < 3; ++axis) {
@@ -597,22 +603,24 @@ void test_strided_nd_batches() {
             const usize target_lens[3] = {axis_len, usize{8}, axis_len - 1};
 
             for (usize target_n : target_lens) {
-                const FftBatchLayout layout = col_major
-                                                  ? FftBatchLayout::from_col_major(dims, axis, target_n)
-                                                  : FftBatchLayout::from_row_major(dims, axis, target_n);
+                const auto layout_res = col_major
+                                            ? FftBatchLayout::from_col_major(dims, axis, target_n)
+                                            : FftBatchLayout::from_row_major(dims, axis, target_n);
+                TEST_CHECK(layout_res.is_ok());
+                const FftBatchLayout layout = *layout_res;
 
                 usize out_dims[3] = {dims[0], dims[1], dims[2]};
                 out_dims[axis] = target_n;
                 const usize out_total = out_dims[0] * out_dims[1] * out_dims[2];
 
                 Array<c64> batch_out64(out_total);
-                fft_batch(tensor64, batch_out64, layout, FftDirection::Forward);
+                TEST_CHECK(fft_batch(tensor64, layout, FftDirection::Forward, batch_out64).is_ok());
 
                 Array<c32> batch_out32(out_total);
-                fft_batch(tensor32, batch_out32, layout, FftDirection::Forward);
+                TEST_CHECK(fft_batch(tensor32, layout, FftDirection::Forward, batch_out32).is_ok());
 
                 Array<c64> batch_real_out64(out_total);
-                fft_batch_real(rtensor64, batch_real_out64, layout);
+                TEST_CHECK(fft_batch_real(rtensor64, layout, batch_real_out64).is_ok());
 
                 // Verify every fiber against 1D fft_1d / fft_1d_real
                 const usize use_len = (axis_len < target_n) ? axis_len : target_n;
@@ -632,8 +640,8 @@ void test_strided_nd_batches() {
                             rslice_in[k] = rtensor64[in_base + k * layout.elem_stride];
                         }
                         (void)use_len;
-                        fft_1d(slice_in, slice_exp);
-                        fft_1d_real(rslice_in, rslice_exp);
+                        TEST_CHECK(fft_1d(slice_in, slice_exp).is_ok());
+                        TEST_CHECK(fft_1d_real(rslice_in, rslice_exp).is_ok());
 
                         for (usize k = 0; k < target_n; ++k) {
                             slice_got[k] = batch_out64[out_base + k * layout.effective_dst_stride()];
@@ -646,21 +654,21 @@ void test_strided_nd_batches() {
 
                 // When target_n == axis_len, verify full C2C, RFFT/IRFFT, and Symmetric IFFT round-trips!
                 if (target_n == axis_len) {
-                    // In-place aliased fft_batch(buf, buf, layout) must match out-of-place
+                    // In-place aliased fft_batch(buf, layout, buf) must match out-of-place
                     Array<c64> inplace64 = tensor64.clone();
-                    fft_batch(inplace64, inplace64, layout, FftDirection::Forward);
+                    TEST_CHECK(fft_batch(inplace64, layout, FftDirection::Forward, inplace64).is_ok());
                     TEST_CHECK(max_abs_diff_c64(inplace64, batch_out64) < 1e-12);
 
                     Array<c64> inv_out64(total);
-                    ifft_batch(batch_out64, inv_out64, layout);
+                    TEST_CHECK(ifft_batch(batch_out64, layout, inv_out64).is_ok());
                     TEST_CHECK(max_abs_diff_c64(inv_out64, tensor64) < 1e-11);
 
                     Array<c32> inv_out32(total);
-                    ifft_batch(batch_out32, inv_out32, layout);
+                    TEST_CHECK(ifft_batch(batch_out32, layout, inv_out32).is_ok());
                     TEST_CHECK(max_abs_diff_c32(inv_out32, tensor32) < 2e-5);
 
                     Array<f64> sym_rec64(total);
-                    ifft_batch_symmetric(batch_real_out64, sym_rec64, layout);
+                    TEST_CHECK(ifft_batch_symmetric(batch_real_out64, layout, sym_rec64).is_ok());
                     TEST_CHECK(max_abs_diff_f64(sym_rec64, rtensor64) < 1e-11);
 
                     // Half-spectrum rfft_batch -> irfft_batch round-trip (f64 & f32)
@@ -670,22 +678,22 @@ void test_strided_nd_batches() {
                     const usize half_total = half_dims[0] * half_dims[1] * half_dims[2];
 
                     const FftBatchLayout rfft_layout =
-                        col_major ? FftBatchLayout::from_col_major(dims, axis, axis_len, half_bins)
-                                  : FftBatchLayout::from_row_major(dims, axis, axis_len, half_bins);
+                        *(col_major ? FftBatchLayout::from_col_major(dims, axis, axis_len, half_bins)
+                                    : FftBatchLayout::from_row_major(dims, axis, axis_len, half_bins));
                     const FftBatchLayout irfft_layout =
-                        col_major ? FftBatchLayout::from_col_major(half_dims, axis, axis_len, axis_len)
-                                  : FftBatchLayout::from_row_major(half_dims, axis, axis_len, axis_len);
+                        *(col_major ? FftBatchLayout::from_col_major(half_dims, axis, axis_len, axis_len)
+                                    : FftBatchLayout::from_row_major(half_dims, axis, axis_len, axis_len));
 
                     Array<c64> half_spec64(half_total);
-                    rfft_batch(rtensor64, half_spec64, rfft_layout);
+                    TEST_CHECK(rfft_batch(rtensor64, rfft_layout, half_spec64).is_ok());
                     Array<f64> rfft_rec64(total);
-                    irfft_batch(half_spec64, rfft_rec64, irfft_layout);
+                    TEST_CHECK(irfft_batch(half_spec64, irfft_layout, rfft_rec64).is_ok());
                     TEST_CHECK(max_abs_diff_f64(rfft_rec64, rtensor64) < 1e-11);
 
                     Array<c32> half_spec32(half_total);
-                    rfft_batch(rtensor32, half_spec32, rfft_layout);
+                    TEST_CHECK(rfft_batch(rtensor32, rfft_layout, half_spec32).is_ok());
                     Array<f32> rfft_rec32(total);
-                    irfft_batch(half_spec32, rfft_rec32, irfft_layout);
+                    TEST_CHECK(irfft_batch(half_spec32, irfft_layout, rfft_rec32).is_ok());
                     TEST_CHECK(max_abs_diff_f32(rfft_rec32, rtensor32) < 2e-5);
                 }
             }
@@ -713,14 +721,14 @@ void test_std_complex_interop() {
     const c64 converted = from_std_complex(buf64[0]);
     TEST_CHECK(to_std_complex(converted) == buf64[0]);
 
-    fft_1d_inplace(std::span<std::complex<f64>>(buf64, kLen));  // keel-lint: ignore
-    ifft_1d_inplace(std::span<std::complex<f64>>(buf64, kLen)); // keel-lint: ignore
+    TEST_CHECK(fft_1d_inplace(std::span<std::complex<f64>>(buf64, kLen)).is_ok());  // keel-lint: ignore
+    TEST_CHECK(ifft_1d_inplace(std::span<std::complex<f64>>(buf64, kLen)).is_ok()); // keel-lint: ignore
     TEST_CHECK(max_abs_diff_c64(as_complex_ref(buf64, kLen), as_complex_ref(orig64, kLen)) < 1e-11);
 
     std::complex<f32> spec32[kLen]{}; // keel-lint: ignore
     std::complex<f32> rec32[kLen]{};  // keel-lint: ignore
-    fft_1d(std::span<const std::complex<f32>>(buf32, kLen), std::span<std::complex<f32>>(spec32, kLen));  // keel-lint: ignore
-    ifft_1d(std::span<const std::complex<f32>>(spec32, kLen), std::span<std::complex<f32>>(rec32, kLen)); // keel-lint: ignore
+    TEST_CHECK(fft_1d(std::span<const std::complex<f32>>(buf32, kLen), std::span<std::complex<f32>>(spec32, kLen)).is_ok());  // keel-lint: ignore
+    TEST_CHECK(ifft_1d(std::span<const std::complex<f32>>(spec32, kLen), std::span<std::complex<f32>>(rec32, kLen)).is_ok()); // keel-lint: ignore
     TEST_CHECK(max_abs_diff_c32(as_complex_ref(rec32, kLen), as_complex_ref(orig32, kLen)) < 1e-5);
 
     Array<c64> keel_arr(8, c64(1.25, -0.5));
@@ -742,15 +750,15 @@ void test_smooth_mixed_radix_and_universal_even_rfft() {
         }
         const Array<c64> ref = naive_dft(in64, FftDirection::Forward);
         Array<c64> out(n), rec_c(n);
-        fft_1d(in64, out);
-        ifft_1d(out, rec_c);
+        TEST_CHECK(fft_1d(in64, out).is_ok());
+        TEST_CHECK(ifft_1d(out, rec_c).is_ok());
         TEST_CHECK(max_abs_diff_c64(out, ref) < 1e-11);
         TEST_CHECK(max_abs_diff_c64(rec_c, in64) < 1e-11);
 
         Array<c64> half(rfft_spectrum_len(n));
         Array<f64> rec_r(n);
-        rfft_1d(r64, half);
-        irfft_1d(half, rec_r, n);
+        TEST_CHECK(rfft_1d(r64, half).is_ok());
+        TEST_CHECK(irfft_1d(half, n, rec_r).is_ok());
         TEST_CHECK(max_abs_diff_f64(rec_r, r64) < 1e-11);
     }
 
@@ -779,22 +787,22 @@ void test_smooth_mixed_radix_and_universal_even_rfft() {
             r32_in[i] = as<f32>(re);
         }
 
-        p64->exec(c64_in, c64_mid, FftDirection::Forward);
-        p64->exec(c64_mid, c64_rec, FftDirection::Inverse);
+        TEST_CHECK(p64->exec(c64_in, FftDirection::Forward, c64_mid).is_ok());
+        TEST_CHECK(p64->exec(c64_mid, FftDirection::Inverse, c64_rec).is_ok());
         TEST_CHECK(max_abs_diff_c64(c64_rec, c64_in) < 1e-11);
 
-        p32->exec(c32_in, c32_mid, FftDirection::Forward);
-        p32->exec(c32_mid, c32_rec, FftDirection::Inverse);
+        TEST_CHECK(p32->exec(c32_in, FftDirection::Forward, c32_mid).is_ok());
+        TEST_CHECK(p32->exec(c32_mid, FftDirection::Inverse, c32_rec).is_ok());
         TEST_CHECK(max_abs_diff_c32(c32_rec, c32_in) < 5e-5f);
 
         Array<c64> h64(rfft_spectrum_len(n));
-        p64->exec_rfft(r64_in, h64);
-        p64->exec_irfft(h64, r64_rec);
+        TEST_CHECK(p64->exec_rfft(r64_in, h64).is_ok());
+        TEST_CHECK(p64->exec_irfft(h64, r64_rec).is_ok());
         TEST_CHECK(max_abs_diff_f64(r64_rec, r64_in) < 1e-11);
 
         Array<c32> h32(rfft_spectrum_len(n));
-        p32->exec_rfft(r32_in, h32);
-        p32->exec_irfft(h32, r32_rec);
+        TEST_CHECK(p32->exec_rfft(r32_in, h32).is_ok());
+        TEST_CHECK(p32->exec_irfft(h32, r32_rec).is_ok());
         TEST_CHECK(max_abs_diff_f32(r32_rec, r32_in) < 5e-5f);
     }
 }
@@ -809,18 +817,18 @@ void test_2d_transforms_shifts_and_aliasing() {
             orig[i] = as<i32>(i * 3 + 1);
             out_alias[i] = orig[i];
         }
-        fftshift_1d(ArrayRef<i32>(orig), MutArrayRef<i32>(out_sep));
-        fftshift_1d(ArrayRef<i32>(out_alias), MutArrayRef<i32>(out_alias));
+        TEST_CHECK(fftshift_1d<i32>(ArrayRef<i32>(orig), MutArrayRef<i32>(out_sep)).is_ok());
+        TEST_CHECK(fftshift_1d<i32>(ArrayRef<i32>(out_alias), MutArrayRef<i32>(out_alias)).is_ok());
         for (usize i = 0; i < n; ++i) {
             TEST_CHECK(out_sep[i] == out_alias[i]);
         }
-        ifftshift_1d(ArrayRef<i32>(out_alias), MutArrayRef<i32>(out_alias));
+        TEST_CHECK(ifftshift_1d<i32>(ArrayRef<i32>(out_alias), MutArrayRef<i32>(out_alias)).is_ok());
         for (usize i = 0; i < n; ++i) {
             TEST_CHECK(out_alias[i] == orig[i]);
         }
     }
 
-    // 2. 2D C2C, RFFT2, IRFFT2, and 2D shifts in both ColMajor & RowMajor (including >=64 padded transpose path)
+    // 2. 2D C2C, RFFT2, IRFFT2, and 2D shifts in both ColMajor (MatRef) & RowMajor (RowMatRef)
     struct Shape2D {
         usize r;
         usize c;
@@ -843,50 +851,85 @@ void test_2d_transforms_shifts_and_aliasing() {
 
         for (FftStorageOrder ord : {FftStorageOrder::ColMajor, FftStorageOrder::RowMajor}) {
             const usize dims[2] = {sh.r, sh.c};
-            const FftBatchLayout ax0 = (ord == FftStorageOrder::ColMajor)
-                                           ? FftBatchLayout::from_col_major(dims, 0)
-                                           : FftBatchLayout::from_row_major(dims, 0);
-            const FftBatchLayout ax1 = (ord == FftStorageOrder::ColMajor)
-                                           ? FftBatchLayout::from_col_major(dims, 1)
-                                           : FftBatchLayout::from_row_major(dims, 1);
+            const FftBatchLayout ax0 = *(ord == FftStorageOrder::ColMajor
+                                             ? FftBatchLayout::from_col_major(dims, 0)
+                                             : FftBatchLayout::from_row_major(dims, 0));
+            const FftBatchLayout ax1 = *(ord == FftStorageOrder::ColMajor
+                                             ? FftBatchLayout::from_col_major(dims, 1)
+                                             : FftBatchLayout::from_row_major(dims, 1));
 
             Array<c64> tmp_b(total), ref_2d(total);
-            fft_batch(cin64, tmp_b, ax0, FftDirection::Forward);
-            fft_batch(tmp_b, ref_2d, ax1, FftDirection::Forward);
+            TEST_CHECK(fft_batch(cin64, ax0, FftDirection::Forward, tmp_b).is_ok());
+            TEST_CHECK(fft_batch(tmp_b, ax1, FftDirection::Forward, ref_2d).is_ok());
 
             Array<c64> got_2d(total), rec_2d(total);
-            fft_2d(cin64, got_2d, sh.r, sh.c, ord, FftDirection::Forward);
-            TEST_CHECK(max_abs_diff_c64(got_2d, ref_2d) < 1e-11);
-
-            ifft_2d(got_2d, rec_2d, sh.r, sh.c, ord);
-            TEST_CHECK(max_abs_diff_c64(rec_2d, cin64) < 1e-11);
-
             Array<c64> inp_2d = cin64.clone();
-            fft_2d_inplace(inp_2d, sh.r, sh.c, ord);
-            TEST_CHECK(max_abs_diff_c64(inp_2d, ref_2d) < 1e-11);
-            ifft_2d_inplace(inp_2d, sh.r, sh.c, ord);
-            TEST_CHECK(max_abs_diff_c64(inp_2d, cin64) < 1e-11);
-
-            // RFFT2 / IRFFT2 f64 & f32
             const usize hcount = rfft_2d_complex_count(sh.r, sh.c, ord);
             Array<c64> h2d_64(hcount);
             Array<f64> rrec_64(total);
-            rfft_2d(rin64, h2d_64, sh.r, sh.c, ord);
-            irfft_2d(h2d_64, rrec_64, sh.r, sh.c, ord);
-            TEST_CHECK(max_abs_diff_f64(rrec_64, rin64) < 1e-11);
-
             Array<c32> h2d_32(hcount);
             Array<f32> rrec_32(total);
-            rfft_2d(rin32, h2d_32, sh.r, sh.c, ord);
-            irfft_2d(h2d_32, rrec_32, sh.r, sh.c, ord);
-            TEST_CHECK(max_abs_diff_f32(rrec_32, rin32) < 5e-5f);
-
-            // 2D shift out-of-place vs in-place + round-trip
             Array<c64> sh_sep(total), sh_inp = cin64.clone();
-            fftshift_2d(ArrayRef<c64>(cin64), MutArrayRef<c64>(sh_sep), sh.r, sh.c, ord);
-            fftshift_2d(ArrayRef<c64>(sh_inp), MutArrayRef<c64>(sh_inp), sh.r, sh.c, ord);
-            TEST_CHECK(max_abs_diff_c64(sh_sep, sh_inp) == 0.0);
-            ifftshift_2d(ArrayRef<c64>(sh_inp), MutArrayRef<c64>(sh_inp), sh.r, sh.c, ord);
+
+            if (ord == FftStorageOrder::ColMajor) {
+                TEST_CHECK(fft_2d(MatRef<c64>(cin64, sh.r, sh.c), FftDirection::Forward,
+                                  MutMatRef<c64>(got_2d, sh.r, sh.c)).is_ok());
+                TEST_CHECK(ifft_2d(MatRef<c64>(got_2d, sh.r, sh.c),
+                                   MutMatRef<c64>(rec_2d, sh.r, sh.c)).is_ok());
+                TEST_CHECK(fft_2d_inplace(MutMatRef<c64>(inp_2d, sh.r, sh.c)).is_ok());
+                TEST_CHECK(max_abs_diff_c64(inp_2d, ref_2d) < 1e-11);
+                TEST_CHECK(ifft_2d_inplace(MutMatRef<c64>(inp_2d, sh.r, sh.c)).is_ok());
+
+                const usize hr = sh.r / 2 + 1;
+                TEST_CHECK(rfft_2d(MatRef<f64>(rin64, sh.r, sh.c),
+                                   MutMatRef<c64>(h2d_64, hr, sh.c)).is_ok());
+                TEST_CHECK(irfft_2d(MatRef<c64>(h2d_64, hr, sh.c),
+                                    MutMatRef<f64>(rrec_64, sh.r, sh.c)).is_ok());
+                TEST_CHECK(rfft_2d(MatRef<f32>(rin32, sh.r, sh.c),
+                                   MutMatRef<c32>(h2d_32, hr, sh.c)).is_ok());
+                TEST_CHECK(irfft_2d(MatRef<c32>(h2d_32, hr, sh.c),
+                                    MutMatRef<f32>(rrec_32, sh.r, sh.c)).is_ok());
+
+                TEST_CHECK(fftshift_2d(MatRef<c64>(cin64, sh.r, sh.c),
+                                       MutMatRef<c64>(sh_sep, sh.r, sh.c)).is_ok());
+                TEST_CHECK(fftshift_2d(MatRef<c64>(sh_inp, sh.r, sh.c),
+                                       MutMatRef<c64>(sh_inp, sh.r, sh.c)).is_ok());
+                TEST_CHECK(max_abs_diff_c64(sh_sep, sh_inp) == 0.0);
+                TEST_CHECK(ifftshift_2d(MatRef<c64>(sh_inp, sh.r, sh.c),
+                                        MutMatRef<c64>(sh_inp, sh.r, sh.c)).is_ok());
+            } else {
+                TEST_CHECK(fft_2d(RowMatRef<c64>(cin64, sh.r, sh.c), FftDirection::Forward,
+                                  MutRowMatRef<c64>(got_2d, sh.r, sh.c)).is_ok());
+                TEST_CHECK(ifft_2d(RowMatRef<c64>(got_2d, sh.r, sh.c),
+                                   MutRowMatRef<c64>(rec_2d, sh.r, sh.c)).is_ok());
+                TEST_CHECK(fft_2d_inplace(MutRowMatRef<c64>(inp_2d, sh.r, sh.c)).is_ok());
+                TEST_CHECK(max_abs_diff_c64(inp_2d, ref_2d) < 1e-11);
+                TEST_CHECK(ifft_2d_inplace(MutRowMatRef<c64>(inp_2d, sh.r, sh.c)).is_ok());
+
+                const usize hc = sh.c / 2 + 1;
+                TEST_CHECK(rfft_2d(RowMatRef<f64>(rin64, sh.r, sh.c),
+                                   MutRowMatRef<c64>(h2d_64, sh.r, hc)).is_ok());
+                TEST_CHECK(irfft_2d(RowMatRef<c64>(h2d_64, sh.r, hc),
+                                    MutRowMatRef<f64>(rrec_64, sh.r, sh.c)).is_ok());
+                TEST_CHECK(rfft_2d(RowMatRef<f32>(rin32, sh.r, sh.c),
+                                   MutRowMatRef<c32>(h2d_32, sh.r, hc)).is_ok());
+                TEST_CHECK(irfft_2d(RowMatRef<c32>(h2d_32, sh.r, hc),
+                                    MutRowMatRef<f32>(rrec_32, sh.r, sh.c)).is_ok());
+
+                TEST_CHECK(fftshift_2d(RowMatRef<c64>(cin64, sh.r, sh.c),
+                                       MutRowMatRef<c64>(sh_sep, sh.r, sh.c)).is_ok());
+                TEST_CHECK(fftshift_2d(RowMatRef<c64>(sh_inp, sh.r, sh.c),
+                                       MutRowMatRef<c64>(sh_inp, sh.r, sh.c)).is_ok());
+                TEST_CHECK(max_abs_diff_c64(sh_sep, sh_inp) == 0.0);
+                TEST_CHECK(ifftshift_2d(RowMatRef<c64>(sh_inp, sh.r, sh.c),
+                                        MutRowMatRef<c64>(sh_inp, sh.r, sh.c)).is_ok());
+            }
+
+            TEST_CHECK(max_abs_diff_c64(got_2d, ref_2d) < 1e-11);
+            TEST_CHECK(max_abs_diff_c64(rec_2d, cin64) < 1e-11);
+            TEST_CHECK(max_abs_diff_c64(inp_2d, cin64) < 1e-11);
+            TEST_CHECK(max_abs_diff_f64(rrec_64, rin64) < 1e-11);
+            TEST_CHECK(max_abs_diff_f32(rrec_32, rin32) < 5e-5f);
             TEST_CHECK(max_abs_diff_c64(sh_inp, cin64) == 0.0);
         }
     }
@@ -904,8 +947,9 @@ void test_2d_transforms_shifts_and_aliasing() {
             }
         }
         const FftBatchLayout layout = FftBatchLayout::contiguous(batch, in_len, pad_len, pad_len);
-        fft_batch(sep_in, sep_out, layout, FftDirection::Forward);
-        fft_batch(ArrayRef<c64>(shared.data(), batch * in_len), MutArrayRef<c64>(shared), layout, FftDirection::Forward);
+        TEST_CHECK(fft_batch(sep_in, layout, FftDirection::Forward, sep_out).is_ok());
+        TEST_CHECK(fft_batch(ArrayRef<c64>(shared.data(), batch * in_len), layout,
+                             FftDirection::Forward, MutArrayRef<c64>(shared)).is_ok());
         TEST_CHECK(max_abs_diff_c64(shared, sep_out) < 1e-12);
     }
 
@@ -931,13 +975,13 @@ void test_2d_transforms_shifts_and_aliasing() {
             const FftBatchLayout irfft_l = FftBatchLayout::contiguous(batch, half_bins, n, n);
 
             Array<c64> sep_half(batch * half_bins);
-            rfft_batch(sep_real, sep_half, rfft_l);
-            rfft_batch(ArrayRef<f64>(aliased_real, batch * n),
-                       MutArrayRef<c64>(aliased_half, batch * half_bins), rfft_l);
+            TEST_CHECK(rfft_batch(sep_real, rfft_l, sep_half).is_ok());
+            TEST_CHECK(rfft_batch(ArrayRef<f64>(aliased_real, batch * n), rfft_l,
+                                  MutArrayRef<c64>(aliased_half, batch * half_bins)).is_ok());
             TEST_CHECK(max_abs_diff_c64(ArrayRef<c64>(aliased_half, batch * half_bins), sep_half) < 1e-12);
 
-            irfft_batch(ArrayRef<c64>(aliased_half, batch * half_bins),
-                        MutArrayRef<f64>(aliased_real, batch * n), irfft_l);
+            TEST_CHECK(irfft_batch(ArrayRef<c64>(aliased_half, batch * half_bins), irfft_l,
+                                   MutArrayRef<f64>(aliased_real, batch * n)).is_ok());
             TEST_CHECK(max_abs_diff_f64(ArrayRef<f64>(aliased_real, batch * n), sep_real) < 1e-11);
         }
     }
@@ -974,12 +1018,12 @@ void test_rt_arena_scratch_and_lru_cache() {
         Allocator counting{.alloc = &counting_alloc, .realloc = &counting_realloc, .free = &counting_free, .ctx = &count_ctx};
         set_default_allocator(&counting);
 
-        plan.exec(cin, cout, FftDirection::Forward, FftNormalization::Backward, rt_scratch);
-        plan.exec_inplace(cout, FftDirection::Inverse, FftNormalization::Backward, rt_scratch);
-        plan.exec_rfft(rin, half, FftNormalization::Backward, rt_scratch);
-        plan.exec_irfft(half, rout, FftNormalization::Backward, rt_scratch);
-        plan.exec_real_to_complex(rin, rfull, FftNormalization::Backward, rt_scratch);
-        plan.exec_symmetric_ifft(rfull, rout, FftNormalization::Backward, rt_scratch);
+        TEST_CHECK(plan.exec(cin, FftDirection::Forward, FftNormalization::Backward, cout, rt_scratch).is_ok());
+        TEST_CHECK(plan.exec_inplace(cout, FftDirection::Inverse, FftNormalization::Backward, rt_scratch).is_ok());
+        TEST_CHECK(plan.exec_rfft(rin, FftNormalization::Backward, half, rt_scratch).is_ok());
+        TEST_CHECK(plan.exec_irfft(half, FftNormalization::Backward, rout, rt_scratch).is_ok());
+        TEST_CHECK(plan.exec_real_to_complex(rin, FftNormalization::Backward, rfull, rt_scratch).is_ok());
+        TEST_CHECK(plan.exec_symmetric_ifft(rfull, FftNormalization::Backward, rout, rt_scratch).is_ok());
 
         set_default_allocator(prev_default);
 
@@ -995,8 +1039,8 @@ void test_rt_arena_scratch_and_lru_cache() {
         Array<c64> buf(n);
         for (usize i = 0; i < n; ++i) buf[i] = c64(as<f64>(i + 1), -0.5 * as<f64>(i));
         Array<c64> orig = buf.clone();
-        fft_1d_inplace(buf);
-        ifft_1d_inplace(buf);
+        TEST_CHECK(fft_1d_inplace(buf).is_ok());
+        TEST_CHECK(ifft_1d_inplace(buf).is_ok());
         TEST_CHECK(max_abs_diff_c64(buf, orig) < 1e-11);
     }
 }
@@ -1016,25 +1060,25 @@ void test_stockham_planned_pow2_batches_and_padding() {
         }
 
         const usize dims[2] = {n, batch};
-        const FftBatchLayout full_l = FftBatchLayout::from_col_major(ArrayRef<usize>(dims, 2), 0, n, n);
-        const FftBatchLayout half_l = FftBatchLayout::from_col_major(ArrayRef<usize>(dims, 2), 0, n, half_bins);
+        const FftBatchLayout full_l = *FftBatchLayout::from_col_major(ArrayRef<usize>(dims, 2), 0, n, n);
+        const FftBatchLayout half_l = *FftBatchLayout::from_col_major(ArrayRef<usize>(dims, 2), 0, n, half_bins);
 
         Array<c64> full_out(n * batch);
         Array<c64> half_out(half_bins * batch);
         Array<f64> rt_out(n * batch);
-        fft_batch_real(r_in, full_out, full_l, FftNormalization::Backward);
-        rfft_batch(r_in, half_out, half_l, FftNormalization::Backward);
+        TEST_CHECK(fft_batch_real(r_in, full_l, FftNormalization::Backward, full_out).is_ok());
+        TEST_CHECK(rfft_batch(r_in, half_l, FftNormalization::Backward, half_out).is_ok());
         const FftBatchLayout ir_l = FftBatchLayout::contiguous(batch, half_bins, n, n);
-        irfft_batch(half_out, rt_out, ir_l, FftNormalization::Backward);
+        TEST_CHECK(irfft_batch(half_out, ir_l, FftNormalization::Backward, rt_out).is_ok());
 
         TEST_CHECK(max_abs_diff_f64(rt_out, r_in) < 1e-11);
 
         Array<c32> full32(n * batch);
         Array<c32> half32(half_bins * batch);
         Array<f32> rt32(n * batch);
-        fft_batch_real(r32_in, full32, full_l, FftNormalization::Backward);
-        rfft_batch(r32_in, half32, half_l, FftNormalization::Backward);
-        irfft_batch(half32, rt32, ir_l, FftNormalization::Backward);
+        TEST_CHECK(fft_batch_real(r32_in, full_l, FftNormalization::Backward, full32).is_ok());
+        TEST_CHECK(rfft_batch(r32_in, half_l, FftNormalization::Backward, half32).is_ok());
+        TEST_CHECK(irfft_batch(half32, ir_l, FftNormalization::Backward, rt32).is_ok());
         TEST_CHECK(max_abs_diff_f32(rt32, r32_in) < 1e-4f);
 
         if (n >= 8) {
@@ -1043,9 +1087,9 @@ void test_stockham_planned_pow2_batches_and_padding() {
                 for (usize i = 0; i < pad_in.size(); ++i) pad_in[i] = rng.next_f64();
                 const FftBatchLayout pl = FftBatchLayout::contiguous(3, in_len, n, n);
                 Array<c64> pad_out(n * 3);
-                fft_batch_real(pad_in, pad_out, pl, FftNormalization::Backward);
+                TEST_CHECK(fft_batch_real(pad_in, pl, FftNormalization::Backward, pad_out).is_ok());
                 Array<c64> single_ref(n);
-                fft_1d_real(ArrayRef<f64>(pad_in.data() + 2 * in_len, in_len), single_ref);
+                TEST_CHECK(fft_1d_real(ArrayRef<f64>(pad_in.data() + 2 * in_len, in_len), single_ref).is_ok());
                 TEST_CHECK(max_abs_diff_c64(ArrayRef<c64>(pad_out.data() + 2 * n, n), single_ref) < 1e-12);
             }
         }
@@ -1081,18 +1125,18 @@ i32 dump_reference(keel::StringRef dir) {
         Array<c64> fwd64(n), inv64(n), ortho64(n), rfull64(n);
         Array<c64> rhalf64((n >> 1) + 1);
         Array<f64> ir64(n);
-        fft_1d(c64_in, fwd64, FftNormalization::Backward);
-        ifft_1d(c64_in, inv64, FftNormalization::Backward);
-        fft_1d(c64_in, ortho64, FftNormalization::Ortho);
-        fft_1d_real(r64_in, rfull64, FftNormalization::Backward);
-        rfft_1d(r64_in, rhalf64, FftNormalization::Backward);
-        irfft_1d(rhalf64, ir64, n, FftNormalization::Backward);
+        if (fft_1d(c64_in, FftNormalization::Backward, fwd64).is_err()) return 2;
+        if (ifft_1d(c64_in, FftNormalization::Backward, inv64).is_err()) return 2;
+        if (fft_1d(c64_in, FftNormalization::Ortho, ortho64).is_err()) return 2;
+        if (fft_1d_real(r64_in, FftNormalization::Backward, rfull64).is_err()) return 2;
+        if (rfft_1d(r64_in, FftNormalization::Backward, rhalf64).is_err()) return 2;
+        if (irfft_1d(rhalf64, n, FftNormalization::Backward, ir64).is_err()) return 2;
 
         Array<c32> fwd32(n), rhalf32((n >> 1) + 1);
         Array<f32> ir32(n);
-        fft_1d(c32_in, fwd32, FftNormalization::Backward);
-        rfft_1d(r32_in, rhalf32, FftNormalization::Backward);
-        irfft_1d(rhalf32, ir32, n, FftNormalization::Backward);
+        if (fft_1d(c32_in, FftNormalization::Backward, fwd32).is_err()) return 2;
+        if (rfft_1d(r32_in, FftNormalization::Backward, rhalf32).is_err()) return 2;
+        if (irfft_1d(rhalf32, n, FftNormalization::Backward, ir32).is_err()) return 2;
 
         if (!write_bin(dir, keel::format("c64_in_{}.bin", n), ArrayRef<c64>(c64_in))) return 2;
         if (!write_bin(dir, keel::format("c64_fwd_{}.bin", n), ArrayRef<c64>(fwd64))) return 2;
@@ -1116,7 +1160,7 @@ i32 dump_reference(keel::StringRef dir) {
         if (!write_bin(dir, "pad_in.bin", ArrayRef<c64>(pad_in))) return 2;
         for (usize dst_n : {usize{5}, usize{16}, usize{23}}) {
             Array<c64> out(dst_n);
-            fft_1d(pad_in, out);
+            if (fft_1d(pad_in, out).is_err()) return 2;
             if (!write_bin(dir, keel::format("pad_out_{}.bin", dst_n), ArrayRef<c64>(out))) return 2;
         }
     }
@@ -1135,13 +1179,13 @@ i32 dump_reference(keel::StringRef dir) {
         if (!write_bin(dir, "t3d_c64.bin", ArrayRef<c64>(t64))) return 2;
         if (!write_bin(dir, "t3d_r64.bin", ArrayRef<f64>(rt64))) return 2;
         for (usize axis = 0; axis < 3; ++axis) {
-            const FftBatchLayout col_l = FftBatchLayout::from_col_major(dims, axis);
-            const FftBatchLayout row_l = FftBatchLayout::from_row_major(dims, axis);
+            const FftBatchLayout col_l = *FftBatchLayout::from_col_major(dims, axis);
+            const FftBatchLayout row_l = *FftBatchLayout::from_row_major(dims, axis);
             Array<c64> col_out(total), row_out(total), col_real(total), row_real(total);
-            fft_batch(t64, col_out, col_l, FftDirection::Forward);
-            fft_batch(t64, row_out, row_l, FftDirection::Forward);
-            fft_batch_real(rt64, col_real, col_l);
-            fft_batch_real(rt64, row_real, row_l);
+            if (fft_batch(t64, col_l, FftDirection::Forward, col_out).is_err()) return 2;
+            if (fft_batch(t64, row_l, FftDirection::Forward, row_out).is_err()) return 2;
+            if (fft_batch_real(rt64, col_l, col_real).is_err()) return 2;
+            if (fft_batch_real(rt64, row_l, row_real).is_err()) return 2;
             if (!write_bin(dir, keel::format("t3d_col_ax{}.bin", axis), ArrayRef<c64>(col_out))) return 2;
             if (!write_bin(dir, keel::format("t3d_row_ax{}.bin", axis), ArrayRef<c64>(row_out))) return 2;
             if (!write_bin(dir, keel::format("t3d_col_real_ax{}.bin", axis), ArrayRef<c64>(col_real))) return 2;
@@ -1161,12 +1205,12 @@ i32 dump_reference(keel::StringRef dir) {
             c2d[i] = c64(re, rng.next_f64());
             r2d[i] = re;
         }
-        fft_2d(c2d, c2d_col, r, c, FftStorageOrder::ColMajor);
-        fft_2d(c2d, c2d_row, r, c, FftStorageOrder::RowMajor);
-        rfft_2d(r2d, rh_col, r, c, FftStorageOrder::ColMajor);
-        irfft_2d(rh_col, ir_col, r, c, FftStorageOrder::ColMajor);
-        rfft_2d(r2d, rh_row, r, c, FftStorageOrder::RowMajor);
-        irfft_2d(rh_row, ir_row, r, c, FftStorageOrder::RowMajor);
+        if (fft_2d(MatRef<c64>(c2d, r, c), MutMatRef<c64>(c2d_col, r, c)).is_err()) return 2;
+        if (fft_2d(RowMatRef<c64>(c2d, r, c), MutRowMatRef<c64>(c2d_row, r, c)).is_err()) return 2;
+        if (rfft_2d(MatRef<f64>(r2d, r, c), MutMatRef<c64>(rh_col, r / 2 + 1, c)).is_err()) return 2;
+        if (irfft_2d(MatRef<c64>(rh_col, r / 2 + 1, c), MutMatRef<f64>(ir_col, r, c)).is_err()) return 2;
+        if (rfft_2d(RowMatRef<f64>(r2d, r, c), MutRowMatRef<c64>(rh_row, r, c / 2 + 1)).is_err()) return 2;
+        if (irfft_2d(RowMatRef<c64>(rh_row, r, c / 2 + 1), MutRowMatRef<f64>(ir_row, r, c)).is_err()) return 2;
 
         if (!write_bin(dir, "t2d_c64.bin", ArrayRef<c64>(c2d))) return 2;
         if (!write_bin(dir, "t2d_r64.bin", ArrayRef<f64>(r2d))) return 2;

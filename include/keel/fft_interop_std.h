@@ -7,44 +7,68 @@
 
 namespace keel::fft {
 
-inline void fft_1d_inplace(std::span<std::complex<double>> buf,
-                           FftNormalization norm = FftNormalization::Backward) noexcept {
-    fft_1d_inplace(as_mut_complex_ref(buf), norm);
+[[nodiscard]] inline Error fft_1d_inplace(std::span<std::complex<f64>> buf,
+                                          FftNormalization norm = FftNormalization::Backward,
+                                          Allocator* alloc = nullptr) {
+    return fft_1d_inplace(as_mut_complex_ref(buf), norm, alloc);
 }
 
-inline void ifft_1d_inplace(std::span<std::complex<double>> buf,
-                            FftNormalization norm = FftNormalization::Backward) noexcept {
-    ifft_1d_inplace(as_mut_complex_ref(buf), norm);
+[[nodiscard]] inline Error ifft_1d_inplace(std::span<std::complex<f64>> buf,
+                                           FftNormalization norm = FftNormalization::Backward,
+                                           Allocator* alloc = nullptr) {
+    return ifft_1d_inplace(as_mut_complex_ref(buf), norm, alloc);
 }
 
-inline void fft_1d(std::span<const std::complex<double>> src, std::span<std::complex<double>> dst,
-                   FftNormalization norm = FftNormalization::Backward) noexcept {
-    fft_1d(as_complex_ref(src), as_mut_complex_ref(dst), norm);
+[[nodiscard]] inline Error fft_1d(std::span<const std::complex<f64>> src, FftNormalization norm,
+                                  std::span<std::complex<f64>> dst, Allocator* alloc = nullptr) {
+    return fft_1d(as_complex_ref(src), norm, as_mut_complex_ref(dst), alloc);
 }
 
-inline void ifft_1d(std::span<const std::complex<double>> src, std::span<std::complex<double>> dst,
-                    FftNormalization norm = FftNormalization::Backward) noexcept {
-    ifft_1d(as_complex_ref(src), as_mut_complex_ref(dst), norm);
+[[nodiscard]] inline Error fft_1d(std::span<const std::complex<f64>> src,
+                                  std::span<std::complex<f64>> dst, Allocator* alloc = nullptr) {
+    return fft_1d(as_complex_ref(src), FftNormalization::Backward, as_mut_complex_ref(dst), alloc);
 }
 
-inline void fft_1d_inplace(std::span<std::complex<float>> buf,
-                           FftNormalization norm = FftNormalization::Backward) noexcept {
-    fft_1d_inplace(as_mut_complex_ref(buf), norm);
+[[nodiscard]] inline Error ifft_1d(std::span<const std::complex<f64>> src, FftNormalization norm,
+                                   std::span<std::complex<f64>> dst, Allocator* alloc = nullptr) {
+    return ifft_1d(as_complex_ref(src), norm, as_mut_complex_ref(dst), alloc);
 }
 
-inline void ifft_1d_inplace(std::span<std::complex<float>> buf,
-                            FftNormalization norm = FftNormalization::Backward) noexcept {
-    ifft_1d_inplace(as_mut_complex_ref(buf), norm);
+[[nodiscard]] inline Error ifft_1d(std::span<const std::complex<f64>> src,
+                                   std::span<std::complex<f64>> dst, Allocator* alloc = nullptr) {
+    return ifft_1d(as_complex_ref(src), FftNormalization::Backward, as_mut_complex_ref(dst), alloc);
 }
 
-inline void fft_1d(std::span<const std::complex<float>> src, std::span<std::complex<float>> dst,
-                   FftNormalization norm = FftNormalization::Backward) noexcept {
-    fft_1d(as_complex_ref(src), as_mut_complex_ref(dst), norm);
+[[nodiscard]] inline Error fft_1d_inplace(std::span<std::complex<f32>> buf,
+                                          FftNormalization norm = FftNormalization::Backward,
+                                          Allocator* alloc = nullptr) {
+    return fft_1d_inplace(as_mut_complex_ref(buf), norm, alloc);
 }
 
-inline void ifft_1d(std::span<const std::complex<float>> src, std::span<std::complex<float>> dst,
-                    FftNormalization norm = FftNormalization::Backward) noexcept {
-    ifft_1d(as_complex_ref(src), as_mut_complex_ref(dst), norm);
+[[nodiscard]] inline Error ifft_1d_inplace(std::span<std::complex<f32>> buf,
+                                           FftNormalization norm = FftNormalization::Backward,
+                                           Allocator* alloc = nullptr) {
+    return ifft_1d_inplace(as_mut_complex_ref(buf), norm, alloc);
+}
+
+[[nodiscard]] inline Error fft_1d(std::span<const std::complex<f32>> src, FftNormalization norm,
+                                  std::span<std::complex<f32>> dst, Allocator* alloc = nullptr) {
+    return fft_1d(as_complex_ref(src), norm, as_mut_complex_ref(dst), alloc);
+}
+
+[[nodiscard]] inline Error fft_1d(std::span<const std::complex<f32>> src,
+                                  std::span<std::complex<f32>> dst, Allocator* alloc = nullptr) {
+    return fft_1d(as_complex_ref(src), FftNormalization::Backward, as_mut_complex_ref(dst), alloc);
+}
+
+[[nodiscard]] inline Error ifft_1d(std::span<const std::complex<f32>> src, FftNormalization norm,
+                                   std::span<std::complex<f32>> dst, Allocator* alloc = nullptr) {
+    return ifft_1d(as_complex_ref(src), norm, as_mut_complex_ref(dst), alloc);
+}
+
+[[nodiscard]] inline Error ifft_1d(std::span<const std::complex<f32>> src,
+                                   std::span<std::complex<f32>> dst, Allocator* alloc = nullptr) {
+    return ifft_1d(as_complex_ref(src), FftNormalization::Backward, as_mut_complex_ref(dst), alloc);
 }
 
 } // namespace keel::fft

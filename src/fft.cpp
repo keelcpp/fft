@@ -192,7 +192,8 @@ struct FftPlan1DT<T>::Impl {
     }
 
     [[nodiscard]] static Impl* build(usize len, Allocator* a, bool build_even_rfft) {
-        void* mem = a->alloc_bytes(sizeof(Impl), alignof(Impl));
+        void* mem = a->try_alloc_bytes(sizeof(Impl), alignof(Impl));
+        if (!mem) return nullptr;
         Impl* impl = ::new (mem) Impl(a);
         impl->n = len;
         impl->pow2 = detail::is_pow2(len);
@@ -280,7 +281,8 @@ struct FftPlan1DT<T>::Impl {
 
     [[nodiscard]] static Impl* clone(const Impl* src, Allocator* a) {
         if (!src) return nullptr;
-        void* mem = a->alloc_bytes(sizeof(Impl), alignof(Impl));
+        void* mem = a->try_alloc_bytes(sizeof(Impl), alignof(Impl));
+        if (!mem) return nullptr;
         Impl* dst = ::new (mem) Impl(a);
         dst->n = src->n;
         dst->algo = src->algo;
@@ -519,16 +521,17 @@ struct FftPlan1DT<T>::Impl {
         }
     }
 
-    void exec_irfft_core(ArrayRef<Complex<T>> half_src, MutArrayRef<T> real_dst,
-                         FftNormalization norm, Arena& scratch) const noexcept {
+    [[nodiscard]] Error exec_irfft_core(ArrayRef<Complex<T>> half_src, MutArrayRef<T> real_dst,
+                                        FftNormalization norm, Arena& scratch) const {
         const usize half = n >> 1;
-        KEEL_ASSERT(half_src.size() == half + 1);
-        KEEL_ASSERT(real_dst.size() == n);
+        if (half_src.size() != half + 1 || real_dst.size() != n) {
+            return ErrorCode::InvalidArgument;
+        }
 
         const T scale = detail::compute_norm_scale<T>(n, FftDirection::Inverse, norm);
         if (n == 1) {
             real_dst[0] = half_src[0].re * scale;
-            return;
+            return Error::ok();
         }
 
         if (half_impl != nullptr) {
@@ -539,10 +542,9 @@ struct FftPlan1DT<T>::Impl {
             T* z_im = z_re + skew;
 
             detail::irfft_twist(half_src.data(), n, rfft_w_re.data(), rfft_w_im.data(), z_re, z_im);
-            // Unnormalized K-point IDFT yields `(n / 2) * x`, which is half of the unnormalized N-point IDFT `n * x`.
             half_impl->exec_soa_to_aos(z_re, z_im, reinterpret_cast<Complex<T>*>(real_dst.data()),
                                        FftDirection::Inverse, T(2) * scale, scratch);
-            return;
+            return Error::ok();
         }
 
         // Odd `n >= 3`: reconstruct conjugate-symmetric full spectrum and run inverse C2C
@@ -558,15 +560,19 @@ struct FftPlan1DT<T>::Impl {
         for (usize i = 0; i < n; ++i) {
             real_dst[i] = cout[i].re;
         }
+        return Error::ok();
     }
 
-    void exec_batch_c2c(ArrayRef<Complex<T>> src, MutArrayRef<Complex<T>> dst,
-                        const FftBatchLayout& layout,
-                        FftDirection dir, FftNormalization norm, Arena& scratch) const noexcept {
-        KEEL_ASSERT(layout.effective_fft_len() == n);
-        const bool valid = validate_batch_bounds(src.size(), dst.size(), layout, layout.input_len, n);
-        KEEL_ASSERT(valid);
-        if (!valid || layout.outer_count == 0 || layout.inner_count == 0) return;
+    [[nodiscard]] Error exec_batch_c2c(ArrayRef<Complex<T>> src, MutArrayRef<Complex<T>> dst,
+                                       const FftBatchLayout& layout,
+                                       FftDirection dir, FftNormalization norm, Arena& scratch) const {
+        if (layout.effective_fft_len() != n) {
+            return ErrorCode::InvalidArgument;
+        }
+        if (!validate_batch_bounds(src.size(), dst.size(), layout, layout.input_len, n)) {
+            return ErrorCode::InvalidArgument;
+        }
+        if (layout.outer_count == 0 || layout.inner_count == 0) return Error::ok();
 
         const T scale = detail::compute_norm_scale<T>(n, dir, norm);
         const usize src_stride = layout.elem_stride;
@@ -576,8 +582,6 @@ struct FftPlan1DT<T>::Impl {
         ArenaTemp temp = scratch.begin_temp();
         const Complex<T>* src_base = src.data();
 
-        // If `src` and `dst` overlap and slice geometry changes (`outer_dst_step != outer_src_step` or strides differ),
-        // snapshot `src` into scratch first so slice `o` never clobbers unread slice `o + 1`!
         const bool buffers_overlap = byte_ranges_overlap(src.data(), src.size() * sizeof(Complex<T>),
                                                          dst.data(), dst.size() * sizeof(Complex<T>));
         const bool exact_inplace_geometry = (src.data() == dst.data()) &&
@@ -590,7 +594,6 @@ struct FftPlan1DT<T>::Impl {
             src_base = snap.data();
         }
 
-        // Fast path: contiguous unit-stride slices (`src_stride == 1 && dst_stride == 1`) — ZERO slice_buf copies!
         if (src_stride == 1 && dst_stride == 1) {
             for (usize o = 0; o < layout.outer_count; ++o) {
                 const usize ob_src = o * layout.outer_src_step;
@@ -601,10 +604,9 @@ struct FftPlan1DT<T>::Impl {
                     exec_c2c_exact_or_padded(src_base + off_s, use_len, dst.data() + off_d, dir, scale, scratch);
                 }
             }
-            return;
+            return Error::ok();
         }
 
-        // General strided slice gather -> transform -> scatter
         MutArrayRef<Complex<T>> s_in = temp.alloc_slice<Complex<T>>(n, 64);
         MutArrayRef<Complex<T>> s_out = temp.alloc_slice<Complex<T>>(n, 64);
         for (usize o = 0; o < layout.outer_count; ++o) {
@@ -625,16 +627,20 @@ struct FftPlan1DT<T>::Impl {
                 }
             }
         }
+        return Error::ok();
     }
 
-    void exec_batch_r2c(ArrayRef<T> src, MutArrayRef<Complex<T>> dst,
-                        const FftBatchLayout& layout, bool full_complex_out,
-                        FftNormalization norm, Arena& scratch) const noexcept {
+    [[nodiscard]] Error exec_batch_r2c(ArrayRef<T> src, MutArrayRef<Complex<T>> dst,
+                                       const FftBatchLayout& layout, bool full_complex_out,
+                                       FftNormalization norm, Arena& scratch) const {
         const usize out_len = full_complex_out ? n : (n / 2 + 1);
-        KEEL_ASSERT(layout.effective_fft_len() == n);
-        const bool valid = validate_batch_bounds(src.size(), dst.size(), layout, layout.input_len, out_len);
-        KEEL_ASSERT(valid);
-        if (!valid || layout.outer_count == 0 || layout.inner_count == 0) return;
+        if (layout.effective_fft_len() != n) {
+            return ErrorCode::InvalidArgument;
+        }
+        if (!validate_batch_bounds(src.size(), dst.size(), layout, layout.input_len, out_len)) {
+            return ErrorCode::InvalidArgument;
+        }
+        if (layout.outer_count == 0 || layout.inner_count == 0) return Error::ok();
 
         const usize src_stride = layout.elem_stride;
         const usize dst_stride = layout.effective_dst_stride();
@@ -643,7 +649,6 @@ struct FftPlan1DT<T>::Impl {
         ArenaTemp temp = scratch.begin_temp();
         const T* src_base = src.data();
 
-        // Guard raw-byte-buffer aliasing (`T*` and `Complex<T>*` sharing memory via `reinterpret_cast`)
         if (byte_ranges_overlap(src.data(), src.size() * sizeof(T),
                                 dst.data(), dst.size() * sizeof(Complex<T>))) {
             MutArrayRef<T> snap = temp.alloc_slice<T>(src.size(), 64);
@@ -661,7 +666,7 @@ struct FftPlan1DT<T>::Impl {
                     exec_rfft_core(ArrayRef<T>(sp, use_len), dp, full_complex_out, norm, scratch);
                 }
             }
-            return;
+            return Error::ok();
         }
 
         MutArrayRef<T> s_in = temp.alloc_slice<T>(n, 64);
@@ -678,19 +683,25 @@ struct FftPlan1DT<T>::Impl {
                 for (usize k = 0; k < out_len; ++k) dp[k * dst_stride] = s_out[k];
             }
         }
+        return Error::ok();
     }
 
-    void exec_batch_irfft(ArrayRef<Complex<T>> src, MutArrayRef<T> dst,
-                          const FftBatchLayout& layout, bool symmetric_full_input,
-                          FftNormalization norm, Arena& scratch) const noexcept {
+    [[nodiscard]] Error exec_batch_irfft(ArrayRef<Complex<T>> src, MutArrayRef<T> dst,
+                                         const FftBatchLayout& layout, bool symmetric_full_input,
+                                         FftNormalization norm, Arena& scratch) const {
         const usize half_bins = n / 2 + 1;
-        const usize expected_in = symmetric_full_input ? layout.input_len : half_bins;
-        if (!symmetric_full_input) {
-            KEEL_ASSERT(layout.input_len == half_bins);
+        if (symmetric_full_input) {
+            if (layout.effective_fft_len() != n) return ErrorCode::InvalidArgument;
+        } else {
+            if ((layout.fft_len > 0 && layout.fft_len != n) || layout.input_len != half_bins) {
+                return ErrorCode::InvalidArgument;
+            }
         }
-        const bool valid = validate_batch_bounds(src.size(), dst.size(), layout, expected_in, n);
-        KEEL_ASSERT(valid);
-        if (!valid || layout.outer_count == 0 || layout.inner_count == 0) return;
+        const usize expected_in = symmetric_full_input ? layout.input_len : half_bins;
+        if (!validate_batch_bounds(src.size(), dst.size(), layout, expected_in, n)) {
+            return ErrorCode::InvalidArgument;
+        }
+        if (layout.outer_count == 0 || layout.inner_count == 0) return Error::ok();
 
         const usize src_stride = layout.elem_stride;
         const usize dst_stride = layout.effective_dst_stride();
@@ -698,7 +709,6 @@ struct FftPlan1DT<T>::Impl {
         ArenaTemp temp = scratch.begin_temp();
         const Complex<T>* src_base = src.data();
 
-        // Guard raw-byte-buffer aliasing (`Complex<T>*` and `T*` sharing memory via `reinterpret_cast`)
         if (byte_ranges_overlap(src.data(), src.size() * sizeof(Complex<T>),
                                 dst.data(), dst.size() * sizeof(T))) {
             MutArrayRef<Complex<T>> snap = temp.alloc_slice<Complex<T>>(src.size(), 64);
@@ -713,10 +723,10 @@ struct FftPlan1DT<T>::Impl {
                 for (usize i = 0; i < layout.inner_count; ++i) {
                     const Complex<T>* sp = src_base + ob_src + i * layout.inner_step;
                     T* dp = dst.data() + ob_dst + i * layout.inner_step;
-                    exec_irfft_core(ArrayRef<Complex<T>>(sp, half_bins), MutArrayRef<T>(dp, n), norm, scratch);
+                    KEEL_TRY(exec_irfft_core(ArrayRef<Complex<T>>(sp, half_bins), MutArrayRef<T>(dp, n), norm, scratch));
                 }
             }
-            return;
+            return Error::ok();
         }
 
         MutArrayRef<Complex<T>> s_half = temp.alloc_slice<Complex<T>>(half_bins, 64);
@@ -741,12 +751,13 @@ struct FftPlan1DT<T>::Impl {
                         s_half[half_bins - 1] = Complex<T>(s_half[half_bins - 1].re, T(0));
                     }
                 }
-                exec_irfft_core(s_half, s_out, norm, scratch);
+                KEEL_TRY(exec_irfft_core(s_half, s_out, norm, scratch));
                 for (usize k = 0; k < n; ++k) {
                     dp[k * dst_stride] = s_out[k];
                 }
             }
         }
+        return Error::ok();
     }
 };
 
@@ -757,37 +768,35 @@ namespace {
 // ============================================================================
 
 template <typename T, typename Fn>
-void with_cached_plan(usize n, Fn&& fn) noexcept {
-    if (n == 0) return;
-    KEEL_ASSERT(n <= detail::kMaxFftLen);
-    if (n > detail::kMaxFftLen) return;
+[[nodiscard]] Error with_cached_plan_arena(usize n, Arena& scratch, Fn&& fn) {
+    if (n == 0) return Error::ok();
+    if (n > detail::kMaxFftLen) return ErrorCode::InvalidArgument;
 
     if (n > kMaxCachedFftLen) {
-        auto tmp_plan = FftPlan1DT<T>::create(n, &g_cache_allocator);
-        if (tmp_plan.is_ok()) {
-            fn(*tmp_plan);
-        }
-        return;
+        KEEL_TRY_ASSIGN(FftPlan1DT<T> tmp_plan, FftPlan1DT<T>::create(n, &g_cache_allocator));
+        return fn(tmp_plan, scratch);
     }
 
     thread_local LruCache<usize, FftPlan1DT<T>, kPlanLruCapacity> tl_cache(&g_cache_allocator);
     if (FftPlan1DT<T>* hit = tl_cache.get(n)) {
-        fn(*hit);
-        return;
+        return fn(*hit, scratch);
     }
-    auto created = FftPlan1DT<T>::create(n, &g_cache_allocator);
-    if (created.is_ok()) {
-        FftPlan1DT<T>& stored = tl_cache.put(n, keel::move(*created));
-        fn(stored);
-    }
+    KEEL_TRY_ASSIGN(FftPlan1DT<T> created, FftPlan1DT<T>::create(n, &g_cache_allocator));
+    FftPlan1DT<T>& stored = tl_cache.put(n, keel::move(created));
+    return fn(stored, scratch);
+}
+
+template <typename T, typename Fn>
+[[nodiscard]] Error with_cached_plan(usize n, Allocator* alloc, Fn&& fn) {
+    if (n == 0) return Error::ok();
+    if (n > detail::kMaxFftLen) return ErrorCode::InvalidArgument;
+    ArenaTemp s = keel::get_scratch(alloc);
+    return with_cached_plan_arena<T>(n, s.arena(), static_cast<Fn&&>(fn));
 }
 
 // ============================================================================
 // Cache-Line Micro-Tiled 2-D Matrix Transpose (Unit-Stride Reads AND Writes!)
 // ============================================================================
-// Uses an 8x8 register/stack micro-tile so BOTH source loads (`src_ld` row stride)
-// and destination stores (`dst_ld` row stride) are 100% unit-stride contiguous,
-// eliminating 4 KB power-of-two L1D cache-set and write-combining thrashing!
 
 template <typename Elem>
 void transpose_strided(const Elem* src, usize src_ld,
@@ -837,46 +846,39 @@ void transpose_strided(const Elem* src, usize src_ld,
     return ((len & 31) == 0 && len >= 64) ? (len + 4) : len;
 }
 
-// Canonical 2-D C2C over `(outer_n, contig_n)` where `contig_n` is unit-stride!
-// Notice:
-// - `RowMajor [rows, cols]` has `(outer_n = rows, contig_n = cols)`
-// - `ColMajor [rows, cols]` has `(outer_n = cols, contig_n = rows)`!
 template <typename T>
-void fft_2d_canonical(ArrayRef<Complex<T>> src, MutArrayRef<Complex<T>> dst,
-                      usize outer_n, usize contig_n,
-                      FftDirection dir, FftNormalization norm, Arena& scratch) noexcept {
+[[nodiscard]] Error fft_2d_canonical(ArrayRef<Complex<T>> src, MutArrayRef<Complex<T>> dst,
+                                     usize outer_n, usize contig_n,
+                                     FftDirection dir, FftNormalization norm, Arena& scratch) {
     const usize total = detail::sat_mul(outer_n, contig_n);
-    KEEL_ASSERT(src.size() == total && dst.size() == total);
-    if (total == 0) return;
+    if (src.size() != total || dst.size() != total) {
+        return ErrorCode::InvalidArgument;
+    }
+    if (total == 0) return Error::ok();
 
     if (outer_n == 1) {
-        with_cached_plan<T>(contig_n, [&](const FftPlan1DT<T>& p) {
-            p.exec(src, dst, dir, norm, scratch);
+        return with_cached_plan_arena<T>(contig_n, scratch, [&](const FftPlan1DT<T>& p, Arena& s) {
+            return p.exec(src, dir, norm, dst, s);
         });
-        return;
     }
     if (contig_n == 1) {
-        with_cached_plan<T>(outer_n, [&](const FftPlan1DT<T>& p) {
-            p.exec(src, dst, dir, norm, scratch);
+        return with_cached_plan_arena<T>(outer_n, scratch, [&](const FftPlan1DT<T>& p, Arena& s) {
+            return p.exec(src, dir, norm, dst, s);
         });
-        return;
     }
 
-    // 1. Contiguous pass directly into `dst` (`src == dst` in-place is safe!) — saves an entire N*M scratch buffer!
-    with_cached_plan<T>(contig_n, [&](const FftPlan1DT<T>& p_contig) {
+    KEEL_TRY(with_cached_plan_arena<T>(contig_n, scratch, [&](const FftPlan1DT<T>& p_contig, Arena& s) {
         const FftBatchLayout l1 = FftBatchLayout::contiguous(outer_n, contig_n);
-        p_contig.exec_batch(src, dst, l1, dir, norm, scratch);
-    });
+        return p_contig.exec_batch(src, l1, dir, norm, dst, s);
+    }));
 
-    // 2. Micro-tiled transpose `dst [outer_n, contig_n] -> buf_t [contig_n, t_stride]` (skew-padded row stride)
     ArenaTemp temp = scratch.begin_temp();
     const usize t_stride = padded_2d_stride(outer_n);
     const usize t_total = detail::sat_mul(contig_n, t_stride);
     MutArrayRef<Complex<T>> buf_t = temp.alloc_slice<Complex<T>>(t_total, 64);
     transpose_strided(dst.data(), contig_n, buf_t.data(), t_stride, outer_n, contig_n);
 
-    // 3. Contiguous pass in-place on `buf_t`: `contig_n` slices of length `outer_n` with slice step `t_stride`
-    with_cached_plan<T>(outer_n, [&](const FftPlan1DT<T>& p_outer) {
+    KEEL_TRY(with_cached_plan_arena<T>(outer_n, scratch, [&](const FftPlan1DT<T>& p_outer, Arena& s) {
         const FftBatchLayout l2{
             .input_len = outer_n,
             .fft_len = outer_n,
@@ -888,50 +890,47 @@ void fft_2d_canonical(ArrayRef<Complex<T>> src, MutArrayRef<Complex<T>> dst,
             .outer_src_step = t_stride,
             .outer_dst_step = t_stride,
         };
-        p_outer.exec_batch(buf_t, buf_t, l2, dir, norm, scratch);
-    });
+        return p_outer.exec_batch(buf_t, l2, dir, norm, buf_t, s);
+    }));
 
-    // 4. Micro-tiled transpose `buf_t [contig_n, t_stride] -> dst [outer_n, contig_n]`
     transpose_strided(buf_t.data(), t_stride, dst.data(), contig_n, contig_n, outer_n);
+    return Error::ok();
 }
 
 template <typename T>
-void rfft_2d_canonical(ArrayRef<T> src, MutArrayRef<Complex<T>> half_dst,
-                       usize outer_n, usize contig_n,
-                       FftNormalization norm, Arena& scratch) noexcept {
+[[nodiscard]] Error rfft_2d_canonical(ArrayRef<T> src, MutArrayRef<Complex<T>> half_dst,
+                                      usize outer_n, usize contig_n,
+                                      FftNormalization norm, Arena& scratch) {
     const usize total_in = detail::sat_mul(outer_n, contig_n);
     const usize half_contig = contig_n / 2 + 1;
     const usize total_out = detail::sat_mul(outer_n, half_contig);
-    KEEL_ASSERT(src.size() == total_in && half_dst.size() == total_out);
-    if (total_in == 0) return;
+    if (src.size() != total_in || half_dst.size() != total_out) {
+        return ErrorCode::InvalidArgument;
+    }
+    if (total_in == 0) return Error::ok();
 
     if (outer_n == 1) {
-        with_cached_plan<T>(contig_n, [&](const FftPlan1DT<T>& p) {
-            p.exec_rfft(src, half_dst, norm, scratch);
+        return with_cached_plan_arena<T>(contig_n, scratch, [&](const FftPlan1DT<T>& p, Arena& s) {
+            return p.exec_rfft(src, norm, half_dst, s);
         });
-        return;
     }
 
-    // Check if `src` and `half_dst` overlap in memory; if disjoint, Pass 1 writes directly to `half_dst`!
     const bool aliased = byte_ranges_overlap(src.data(), total_in * sizeof(T),
                                              half_dst.data(), total_out * sizeof(Complex<T>));
 
     ArenaTemp temp = scratch.begin_temp();
     MutArrayRef<Complex<T>> pass1_dst = aliased ? temp.alloc_slice<Complex<T>>(total_out, 64) : half_dst;
 
-    // 1. Contiguous RFFT pass: `outer_n` real slices of length `contig_n` -> `pass1_dst [outer_n, half_contig]`
-    with_cached_plan<T>(contig_n, [&](const FftPlan1DT<T>& p_contig) {
+    KEEL_TRY(with_cached_plan_arena<T>(contig_n, scratch, [&](const FftPlan1DT<T>& p_contig, Arena& s) {
         const FftBatchLayout l1 = FftBatchLayout::contiguous(outer_n, contig_n, contig_n, half_contig);
-        p_contig.exec_batch_rfft(src, pass1_dst, l1, norm, scratch);
-    });
+        return p_contig.exec_batch_rfft(src, l1, norm, pass1_dst, s);
+    }));
 
-    // 2. Micro-tiled transpose `pass1_dst [outer_n, half_contig] -> buf_t [half_contig, t_stride]`
     const usize t_stride = padded_2d_stride(outer_n);
     MutArrayRef<Complex<T>> buf_t = temp.alloc_slice<Complex<T>>(detail::sat_mul(half_contig, t_stride), 64);
     transpose_strided(pass1_dst.data(), half_contig, buf_t.data(), t_stride, outer_n, half_contig);
 
-    // 3. Contiguous C2C forward pass on `buf_t`: `half_contig` slices of length `outer_n`
-    with_cached_plan<T>(outer_n, [&](const FftPlan1DT<T>& p_outer) {
+    KEEL_TRY(with_cached_plan_arena<T>(outer_n, scratch, [&](const FftPlan1DT<T>& p_outer, Arena& s) {
         const FftBatchLayout l2{
             .input_len = outer_n,
             .fft_len = outer_n,
@@ -943,28 +942,29 @@ void rfft_2d_canonical(ArrayRef<T> src, MutArrayRef<Complex<T>> half_dst,
             .outer_src_step = t_stride,
             .outer_dst_step = t_stride,
         };
-        p_outer.exec_batch(buf_t, buf_t, l2, FftDirection::Forward, norm, scratch);
-    });
+        return p_outer.exec_batch(buf_t, l2, FftDirection::Forward, norm, buf_t, s);
+    }));
 
-    // 4. Micro-tiled transpose `buf_t [half_contig, t_stride] -> half_dst [outer_n, half_contig]`
     transpose_strided(buf_t.data(), t_stride, half_dst.data(), half_contig, half_contig, outer_n);
+    return Error::ok();
 }
 
 template <typename T>
-void irfft_2d_canonical(ArrayRef<Complex<T>> half_src, MutArrayRef<T> dst,
-                        usize outer_n, usize contig_n,
-                        FftNormalization norm, Arena& scratch) noexcept {
+[[nodiscard]] Error irfft_2d_canonical(ArrayRef<Complex<T>> half_src, MutArrayRef<T> dst,
+                                       usize outer_n, usize contig_n,
+                                       FftNormalization norm, Arena& scratch) {
     const usize total_out = detail::sat_mul(outer_n, contig_n);
     const usize half_contig = contig_n / 2 + 1;
     const usize total_in = detail::sat_mul(outer_n, half_contig);
-    KEEL_ASSERT(half_src.size() == total_in && dst.size() == total_out);
-    if (total_out == 0) return;
+    if (half_src.size() != total_in || dst.size() != total_out) {
+        return ErrorCode::InvalidArgument;
+    }
+    if (total_out == 0) return Error::ok();
 
     if (outer_n == 1) {
-        with_cached_plan<T>(contig_n, [&](const FftPlan1DT<T>& p) {
-            p.exec_irfft(half_src, dst, norm, scratch);
+        return with_cached_plan_arena<T>(contig_n, scratch, [&](const FftPlan1DT<T>& p, Arena& s) {
+            return p.exec_irfft(half_src, norm, dst, s);
         });
-        return;
     }
 
     ArenaTemp temp = scratch.begin_temp();
@@ -972,11 +972,9 @@ void irfft_2d_canonical(ArrayRef<Complex<T>> half_src, MutArrayRef<T> dst,
     MutArrayRef<Complex<T>> buf_t = temp.alloc_slice<Complex<T>>(detail::sat_mul(half_contig, t_stride), 64);
     MutArrayRef<Complex<T>> buf_h = temp.alloc_slice<Complex<T>>(total_in, 64);
 
-    // 1. Micro-tiled transpose `half_src [outer_n, half_contig] -> buf_t [half_contig, t_stride]`
     transpose_strided(half_src.data(), half_contig, buf_t.data(), t_stride, outer_n, half_contig);
 
-    // 2. Contiguous C2C inverse pass on `buf_t`: `half_contig` slices of length `outer_n`
-    with_cached_plan<T>(outer_n, [&](const FftPlan1DT<T>& p_outer) {
+    KEEL_TRY(with_cached_plan_arena<T>(outer_n, scratch, [&](const FftPlan1DT<T>& p_outer, Arena& s) {
         const FftBatchLayout l1{
             .input_len = outer_n,
             .fft_len = outer_n,
@@ -988,16 +986,14 @@ void irfft_2d_canonical(ArrayRef<Complex<T>> half_src, MutArrayRef<T> dst,
             .outer_src_step = t_stride,
             .outer_dst_step = t_stride,
         };
-        p_outer.exec_batch(buf_t, buf_t, l1, FftDirection::Inverse, norm, scratch);
-    });
+        return p_outer.exec_batch(buf_t, l1, FftDirection::Inverse, norm, buf_t, s);
+    }));
 
-    // 3. Micro-tiled transpose `buf_t [half_contig, t_stride] -> buf_h [outer_n, half_contig]`
     transpose_strided(buf_t.data(), t_stride, buf_h.data(), half_contig, half_contig, outer_n);
 
-    // 4. Contiguous IRFFT pass: `outer_n` half-spectra of length `half_contig` -> `dst [outer_n, contig_n]`
-    with_cached_plan<T>(contig_n, [&](const FftPlan1DT<T>& p_contig) {
+    return with_cached_plan_arena<T>(contig_n, scratch, [&](const FftPlan1DT<T>& p_contig, Arena& s) {
         const FftBatchLayout l2 = FftBatchLayout::contiguous(outer_n, half_contig, contig_n, contig_n);
-        p_contig.exec_batch_irfft(buf_h, dst, l2, norm, scratch);
+        return p_contig.exec_batch_irfft(buf_h, l2, norm, dst, s);
     });
 }
 
@@ -1026,15 +1022,21 @@ Result<FftPlan1DT<T>> FftPlan1DT<T>::create(usize n, Allocator* alloc) {
     }
     Allocator* actual_alloc = alloc ? alloc : default_allocator();
     Impl* impl = Impl::build(n, actual_alloc, true);
+    if (!impl) {
+        return ErrorCode::Overflow;
+    }
     return FftPlan1DT<T>(impl, actual_alloc);
 }
 
 template <typename T>
     requires(IsSame<T, f32> || IsSame<T, f64>)
-FftPlan1DT<T> FftPlan1DT<T>::clone(Allocator* alloc) const {
+Result<FftPlan1DT<T>> FftPlan1DT<T>::clone(Allocator* alloc) const {
     if (!m_impl) return FftPlan1DT<T>();
     Allocator* actual_alloc = alloc ? alloc : m_alloc;
     Impl* cloned = Impl::clone(m_impl, actual_alloc);
+    if (!cloned) {
+        return ErrorCode::Overflow;
+    }
     return FftPlan1DT<T>(cloned, actual_alloc);
 }
 
@@ -1072,20 +1074,24 @@ usize FftPlan1DT<T>::scratch_bytes() const noexcept {
 
 template <typename T>
     requires(IsSame<T, f32> || IsSame<T, f64>)
-void FftPlan1DT<T>::exec_inplace(MutArrayRef<ComplexType> buf,
-                                 FftDirection dir, FftNormalization norm, Arena& scratch) const noexcept {
-    KEEL_ASSERT(m_impl != nullptr && buf.size() == m_impl->n);
+Error FftPlan1DT<T>::exec_inplace(MutArrayRef<ComplexType> buf, FftDirection dir,
+                                  FftNormalization norm, Arena& scratch) const {
+    if (m_impl == nullptr || buf.size() != m_impl->n) {
+        return ErrorCode::InvalidArgument;
+    }
     const T scale = detail::compute_norm_scale<T>(m_impl->n, dir, norm);
     m_impl->exec_c2c_exact_or_padded(buf.data(), m_impl->n, buf.data(), dir, scale, scratch);
+    return Error::ok();
 }
 
 template <typename T>
     requires(IsSame<T, f32> || IsSame<T, f64>)
-void FftPlan1DT<T>::exec(ArrayRef<ComplexType> src, MutArrayRef<ComplexType> dst,
-                         FftDirection dir, FftNormalization norm, Arena& scratch) const noexcept {
-    KEEL_ASSERT(m_impl != nullptr && dst.size() == m_impl->n);
+Error FftPlan1DT<T>::exec(ArrayRef<ComplexType> src, FftDirection dir, FftNormalization norm,
+                          MutArrayRef<ComplexType> dst, Arena& scratch) const {
+    if (m_impl == nullptr || dst.size() != m_impl->n) {
+        return ErrorCode::InvalidArgument;
+    }
     const T scale = detail::compute_norm_scale<T>(m_impl->n, dir, norm);
-    // Guard partial overlap (`src != dst` but overlapping ranges)
     if (src.data() != dst.data() &&
         src.data() < dst.data() + dst.size() &&
         dst.data() < src.data() + src.size()) {
@@ -1094,40 +1100,51 @@ void FftPlan1DT<T>::exec(ArrayRef<ComplexType> src, MutArrayRef<ComplexType> dst
         MutArrayRef<ComplexType> snap = temp.alloc_slice<ComplexType>(use_len, 64);
         if (use_len > 0) mem_copy(snap.data(), src.data(), use_len * sizeof(ComplexType));
         m_impl->exec_c2c_exact_or_padded(snap.data(), use_len, dst.data(), dir, scale, scratch);
-        return;
+        return Error::ok();
     }
     m_impl->exec_c2c_exact_or_padded(src.data(), src.size(), dst.data(), dir, scale, scratch);
+    return Error::ok();
 }
 
 template <typename T>
     requires(IsSame<T, f32> || IsSame<T, f64>)
-void FftPlan1DT<T>::exec_rfft(ArrayRef<Real> real_src, MutArrayRef<ComplexType> half_spectrum_dst,
-                              FftNormalization norm, Arena& scratch) const noexcept {
-    KEEL_ASSERT(m_impl != nullptr && half_spectrum_dst.size() == m_impl->n / 2 + 1);
+Error FftPlan1DT<T>::exec_rfft(ArrayRef<Real> real_src, FftNormalization norm,
+                               MutArrayRef<ComplexType> half_spectrum_dst, Arena& scratch) const {
+    if (m_impl == nullptr || half_spectrum_dst.size() != m_impl->n / 2 + 1) {
+        return ErrorCode::InvalidArgument;
+    }
     m_impl->exec_rfft_core(real_src, half_spectrum_dst.data(), false, norm, scratch);
+    return Error::ok();
 }
 
 template <typename T>
     requires(IsSame<T, f32> || IsSame<T, f64>)
-void FftPlan1DT<T>::exec_real_to_complex(ArrayRef<Real> real_src, MutArrayRef<ComplexType> full_dst,
-                                         FftNormalization norm, Arena& scratch) const noexcept {
-    KEEL_ASSERT(m_impl != nullptr && full_dst.size() == m_impl->n);
+Error FftPlan1DT<T>::exec_real_to_complex(ArrayRef<Real> real_src, FftNormalization norm,
+                                          MutArrayRef<ComplexType> full_dst, Arena& scratch) const {
+    if (m_impl == nullptr || full_dst.size() != m_impl->n) {
+        return ErrorCode::InvalidArgument;
+    }
     m_impl->exec_rfft_core(real_src, full_dst.data(), true, norm, scratch);
+    return Error::ok();
 }
 
 template <typename T>
     requires(IsSame<T, f32> || IsSame<T, f64>)
-void FftPlan1DT<T>::exec_irfft(ArrayRef<ComplexType> half_spectrum_src, MutArrayRef<Real> real_dst,
-                               FftNormalization norm, Arena& scratch) const noexcept {
-    KEEL_ASSERT(m_impl != nullptr);
-    m_impl->exec_irfft_core(half_spectrum_src, real_dst, norm, scratch);
+Error FftPlan1DT<T>::exec_irfft(ArrayRef<ComplexType> half_spectrum_src, FftNormalization norm,
+                                MutArrayRef<Real> real_dst, Arena& scratch) const {
+    if (m_impl == nullptr) {
+        return ErrorCode::InvalidArgument;
+    }
+    return m_impl->exec_irfft_core(half_spectrum_src, real_dst, norm, scratch);
 }
 
 template <typename T>
     requires(IsSame<T, f32> || IsSame<T, f64>)
-void FftPlan1DT<T>::exec_symmetric_ifft(ArrayRef<ComplexType> src, MutArrayRef<Real> real_dst,
-                                        FftNormalization norm, Arena& scratch) const noexcept {
-    KEEL_ASSERT(m_impl != nullptr && real_dst.size() == m_impl->n);
+Error FftPlan1DT<T>::exec_symmetric_ifft(ArrayRef<ComplexType> src, FftNormalization norm,
+                                         MutArrayRef<Real> real_dst, Arena& scratch) const {
+    if (m_impl == nullptr || real_dst.size() != m_impl->n) {
+        return ErrorCode::InvalidArgument;
+    }
     const usize n = m_impl->n;
     const usize half_bins = n / 2 + 1;
     ArenaTemp temp = scratch.begin_temp();
@@ -1143,143 +1160,143 @@ void FftPlan1DT<T>::exec_symmetric_ifft(ArrayRef<ComplexType> src, MutArrayRef<R
     if ((n & 1) == 0) {
         clean_half[half_bins - 1] = ComplexType(clean_half[half_bins - 1].re, T(0));
     }
-    m_impl->exec_irfft_core(clean_half, real_dst, norm, scratch);
+    return m_impl->exec_irfft_core(clean_half, real_dst, norm, scratch);
 }
 
 template <typename T>
     requires(IsSame<T, f32> || IsSame<T, f64>)
-void FftPlan1DT<T>::exec_batch(ArrayRef<ComplexType> src, MutArrayRef<ComplexType> dst,
-                               const FftBatchLayout& layout, FftDirection dir,
-                               FftNormalization norm, Arena& scratch) const noexcept {
-    KEEL_ASSERT(m_impl != nullptr);
-    m_impl->exec_batch_c2c(src, dst, layout, dir, norm, scratch);
+Error FftPlan1DT<T>::exec_batch(ArrayRef<ComplexType> src, const FftBatchLayout& layout,
+                                FftDirection dir, FftNormalization norm,
+                                MutArrayRef<ComplexType> dst, Arena& scratch) const {
+    if (m_impl == nullptr) return ErrorCode::InvalidArgument;
+    return m_impl->exec_batch_c2c(src, dst, layout, dir, norm, scratch);
 }
 
 template <typename T>
     requires(IsSame<T, f32> || IsSame<T, f64>)
-void FftPlan1DT<T>::exec_batch_real(ArrayRef<Real> src, MutArrayRef<ComplexType> dst,
-                                    const FftBatchLayout& layout,
-                                    FftNormalization norm, Arena& scratch) const noexcept {
-    KEEL_ASSERT(m_impl != nullptr);
-    m_impl->exec_batch_r2c(src, dst, layout, true, norm, scratch);
+Error FftPlan1DT<T>::exec_batch_real(ArrayRef<Real> src, const FftBatchLayout& layout,
+                                     FftNormalization norm, MutArrayRef<ComplexType> dst,
+                                     Arena& scratch) const {
+    if (m_impl == nullptr) return ErrorCode::InvalidArgument;
+    return m_impl->exec_batch_r2c(src, dst, layout, true, norm, scratch);
 }
 
 template <typename T>
     requires(IsSame<T, f32> || IsSame<T, f64>)
-void FftPlan1DT<T>::exec_batch_rfft(ArrayRef<Real> src, MutArrayRef<ComplexType> half_dst,
-                                    const FftBatchLayout& layout,
-                                    FftNormalization norm, Arena& scratch) const noexcept {
-    KEEL_ASSERT(m_impl != nullptr);
-    m_impl->exec_batch_r2c(src, half_dst, layout, false, norm, scratch);
+Error FftPlan1DT<T>::exec_batch_rfft(ArrayRef<Real> src, const FftBatchLayout& layout,
+                                     FftNormalization norm, MutArrayRef<ComplexType> half_dst,
+                                     Arena& scratch) const {
+    if (m_impl == nullptr) return ErrorCode::InvalidArgument;
+    return m_impl->exec_batch_r2c(src, half_dst, layout, false, norm, scratch);
 }
 
 template <typename T>
     requires(IsSame<T, f32> || IsSame<T, f64>)
-void FftPlan1DT<T>::exec_batch_irfft(ArrayRef<ComplexType> half_src, MutArrayRef<Real> dst,
-                                     const FftBatchLayout& layout,
-                                     FftNormalization norm, Arena& scratch) const noexcept {
-    KEEL_ASSERT(m_impl != nullptr);
-    m_impl->exec_batch_irfft(half_src, dst, layout, false, norm, scratch);
+Error FftPlan1DT<T>::exec_batch_irfft(ArrayRef<ComplexType> half_src, const FftBatchLayout& layout,
+                                      FftNormalization norm, MutArrayRef<Real> dst,
+                                      Arena& scratch) const {
+    if (m_impl == nullptr) return ErrorCode::InvalidArgument;
+    return m_impl->exec_batch_irfft(half_src, dst, layout, false, norm, scratch);
 }
 
 template <typename T>
     requires(IsSame<T, f32> || IsSame<T, f64>)
-void FftPlan1DT<T>::exec_batch_symmetric_ifft(ArrayRef<ComplexType> src, MutArrayRef<Real> dst,
-                                              const FftBatchLayout& layout,
-                                              FftNormalization norm, Arena& scratch) const noexcept {
-    KEEL_ASSERT(m_impl != nullptr);
-    m_impl->exec_batch_irfft(src, dst, layout, true, norm, scratch);
+Error FftPlan1DT<T>::exec_batch_symmetric_ifft(ArrayRef<ComplexType> src, const FftBatchLayout& layout,
+                                               FftNormalization norm, MutArrayRef<Real> dst,
+                                               Arena& scratch) const {
+    if (m_impl == nullptr) return ErrorCode::InvalidArgument;
+    return m_impl->exec_batch_irfft(src, dst, layout, true, norm, scratch);
 }
 
 // --- Standard Thread-Scratch Overloads (Delegate to keel::get_scratch) ---
 
 template <typename T>
     requires(IsSame<T, f32> || IsSame<T, f64>)
-void FftPlan1DT<T>::exec_inplace(MutArrayRef<ComplexType> buf,
-                                 FftDirection dir, FftNormalization norm) const noexcept {
+Error FftPlan1DT<T>::exec_inplace(MutArrayRef<ComplexType> buf,
+                                  FftDirection dir, FftNormalization norm) const {
     ArenaTemp s = keel::get_scratch(m_alloc);
-    exec_inplace(buf, dir, norm, s.arena());
+    return exec_inplace(buf, dir, norm, s.arena());
 }
 
 template <typename T>
     requires(IsSame<T, f32> || IsSame<T, f64>)
-void FftPlan1DT<T>::exec(ArrayRef<ComplexType> src, MutArrayRef<ComplexType> dst,
-                         FftDirection dir, FftNormalization norm) const noexcept {
+Error FftPlan1DT<T>::exec(ArrayRef<ComplexType> src, FftDirection dir, FftNormalization norm,
+                          MutArrayRef<ComplexType> dst) const {
     ArenaTemp s = keel::get_scratch(m_alloc);
-    exec(src, dst, dir, norm, s.arena());
+    return exec(src, dir, norm, dst, s.arena());
 }
 
 template <typename T>
     requires(IsSame<T, f32> || IsSame<T, f64>)
-void FftPlan1DT<T>::exec_rfft(ArrayRef<Real> real_src, MutArrayRef<ComplexType> half_spectrum_dst,
-                              FftNormalization norm) const noexcept {
+Error FftPlan1DT<T>::exec_rfft(ArrayRef<Real> real_src, FftNormalization norm,
+                               MutArrayRef<ComplexType> half_spectrum_dst) const {
     ArenaTemp s = keel::get_scratch(m_alloc);
-    exec_rfft(real_src, half_spectrum_dst, norm, s.arena());
+    return exec_rfft(real_src, norm, half_spectrum_dst, s.arena());
 }
 
 template <typename T>
     requires(IsSame<T, f32> || IsSame<T, f64>)
-void FftPlan1DT<T>::exec_real_to_complex(ArrayRef<Real> real_src, MutArrayRef<ComplexType> full_dst,
-                                         FftNormalization norm) const noexcept {
+Error FftPlan1DT<T>::exec_real_to_complex(ArrayRef<Real> real_src, FftNormalization norm,
+                                          MutArrayRef<ComplexType> full_dst) const {
     ArenaTemp s = keel::get_scratch(m_alloc);
-    exec_real_to_complex(real_src, full_dst, norm, s.arena());
+    return exec_real_to_complex(real_src, norm, full_dst, s.arena());
 }
 
 template <typename T>
     requires(IsSame<T, f32> || IsSame<T, f64>)
-void FftPlan1DT<T>::exec_irfft(ArrayRef<ComplexType> half_spectrum_src, MutArrayRef<Real> real_dst,
-                               FftNormalization norm) const noexcept {
+Error FftPlan1DT<T>::exec_irfft(ArrayRef<ComplexType> half_spectrum_src, FftNormalization norm,
+                                MutArrayRef<Real> real_dst) const {
     ArenaTemp s = keel::get_scratch(m_alloc);
-    exec_irfft(half_spectrum_src, real_dst, norm, s.arena());
+    return exec_irfft(half_spectrum_src, norm, real_dst, s.arena());
 }
 
 template <typename T>
     requires(IsSame<T, f32> || IsSame<T, f64>)
-void FftPlan1DT<T>::exec_symmetric_ifft(ArrayRef<ComplexType> src, MutArrayRef<Real> real_dst,
-                                        FftNormalization norm) const noexcept {
+Error FftPlan1DT<T>::exec_symmetric_ifft(ArrayRef<ComplexType> src, FftNormalization norm,
+                                         MutArrayRef<Real> real_dst) const {
     ArenaTemp s = keel::get_scratch(m_alloc);
-    exec_symmetric_ifft(src, real_dst, norm, s.arena());
+    return exec_symmetric_ifft(src, norm, real_dst, s.arena());
 }
 
 template <typename T>
     requires(IsSame<T, f32> || IsSame<T, f64>)
-void FftPlan1DT<T>::exec_batch(ArrayRef<ComplexType> src, MutArrayRef<ComplexType> dst,
-                               const FftBatchLayout& layout,
-                               FftDirection dir, FftNormalization norm) const noexcept {
+Error FftPlan1DT<T>::exec_batch(ArrayRef<ComplexType> src, const FftBatchLayout& layout,
+                                FftDirection dir, FftNormalization norm,
+                                MutArrayRef<ComplexType> dst) const {
     ArenaTemp s = keel::get_scratch(m_alloc);
-    exec_batch(src, dst, layout, dir, norm, s.arena());
+    return exec_batch(src, layout, dir, norm, dst, s.arena());
 }
 
 template <typename T>
     requires(IsSame<T, f32> || IsSame<T, f64>)
-void FftPlan1DT<T>::exec_batch_real(ArrayRef<Real> src, MutArrayRef<ComplexType> dst,
-                                    const FftBatchLayout& layout, FftNormalization norm) const noexcept {
+Error FftPlan1DT<T>::exec_batch_real(ArrayRef<Real> src, const FftBatchLayout& layout,
+                                     FftNormalization norm, MutArrayRef<ComplexType> dst) const {
     ArenaTemp s = keel::get_scratch(m_alloc);
-    exec_batch_real(src, dst, layout, norm, s.arena());
+    return exec_batch_real(src, layout, norm, dst, s.arena());
 }
 
 template <typename T>
     requires(IsSame<T, f32> || IsSame<T, f64>)
-void FftPlan1DT<T>::exec_batch_rfft(ArrayRef<Real> src, MutArrayRef<ComplexType> half_dst,
-                                    const FftBatchLayout& layout, FftNormalization norm) const noexcept {
+Error FftPlan1DT<T>::exec_batch_rfft(ArrayRef<Real> src, const FftBatchLayout& layout,
+                                     FftNormalization norm, MutArrayRef<ComplexType> half_dst) const {
     ArenaTemp s = keel::get_scratch(m_alloc);
-    exec_batch_rfft(src, half_dst, layout, norm, s.arena());
+    return exec_batch_rfft(src, layout, norm, half_dst, s.arena());
 }
 
 template <typename T>
     requires(IsSame<T, f32> || IsSame<T, f64>)
-void FftPlan1DT<T>::exec_batch_irfft(ArrayRef<ComplexType> half_src, MutArrayRef<Real> dst,
-                                     const FftBatchLayout& layout, FftNormalization norm) const noexcept {
+Error FftPlan1DT<T>::exec_batch_irfft(ArrayRef<ComplexType> half_src, const FftBatchLayout& layout,
+                                      FftNormalization norm, MutArrayRef<Real> dst) const {
     ArenaTemp s = keel::get_scratch(m_alloc);
-    exec_batch_irfft(half_src, dst, layout, norm, s.arena());
+    return exec_batch_irfft(half_src, layout, norm, dst, s.arena());
 }
 
 template <typename T>
     requires(IsSame<T, f32> || IsSame<T, f64>)
-void FftPlan1DT<T>::exec_batch_symmetric_ifft(ArrayRef<ComplexType> src, MutArrayRef<Real> dst,
-                                              const FftBatchLayout& layout, FftNormalization norm) const noexcept {
+Error FftPlan1DT<T>::exec_batch_symmetric_ifft(ArrayRef<ComplexType> src, const FftBatchLayout& layout,
+                                               FftNormalization norm, MutArrayRef<Real> dst) const {
     ArenaTemp s = keel::get_scratch(m_alloc);
-    exec_batch_symmetric_ifft(src, dst, layout, norm, s.arena());
+    return exec_batch_symmetric_ifft(src, layout, norm, dst, s.arena());
 }
 
 template class FftPlan1DT<f64>;
@@ -1289,226 +1306,442 @@ template class FftPlan1DT<f32>;
 // Stateless 1-D Wrappers (f64 & f32)
 // ============================================================================
 
-void fft_1d_inplace(MutArrayRef<c64> buf, FftNormalization norm) noexcept {
-    with_cached_plan<f64>(buf.size(), [&](const FftPlan1D& p) { p.exec_inplace(buf, FftDirection::Forward, norm); });
+Error fft_1d_inplace(MutArrayRef<c64> buf, FftNormalization norm, Allocator* alloc) {
+    if (buf.empty()) return Error::ok();
+    return with_cached_plan<f64>(buf.size(), alloc, [&](const FftPlan1D& p, Arena& s) {
+        return p.exec_inplace(buf, FftDirection::Forward, norm, s);
+    });
 }
 
-void ifft_1d_inplace(MutArrayRef<c64> buf, FftNormalization norm) noexcept {
-    with_cached_plan<f64>(buf.size(), [&](const FftPlan1D& p) { p.exec_inplace(buf, FftDirection::Inverse, norm); });
+Error ifft_1d_inplace(MutArrayRef<c64> buf, FftNormalization norm, Allocator* alloc) {
+    if (buf.empty()) return Error::ok();
+    return with_cached_plan<f64>(buf.size(), alloc, [&](const FftPlan1D& p, Arena& s) {
+        return p.exec_inplace(buf, FftDirection::Inverse, norm, s);
+    });
 }
 
-void fft_1d(ArrayRef<c64> src, MutArrayRef<c64> dst, FftNormalization norm) noexcept {
-    with_cached_plan<f64>(dst.size(), [&](const FftPlan1D& p) { p.exec(src, dst, FftDirection::Forward, norm); });
+Error fft_1d(ArrayRef<c64> src, FftNormalization norm, MutArrayRef<c64> dst, Allocator* alloc) {
+    if (dst.empty()) return src.empty() ? Error::ok() : Error(ErrorCode::InvalidArgument);
+    return with_cached_plan<f64>(dst.size(), alloc, [&](const FftPlan1D& p, Arena& s) {
+        return p.exec(src, FftDirection::Forward, norm, dst, s);
+    });
 }
 
-void ifft_1d(ArrayRef<c64> src, MutArrayRef<c64> dst, FftNormalization norm) noexcept {
-    with_cached_plan<f64>(dst.size(), [&](const FftPlan1D& p) { p.exec(src, dst, FftDirection::Inverse, norm); });
+Error ifft_1d(ArrayRef<c64> src, FftNormalization norm, MutArrayRef<c64> dst, Allocator* alloc) {
+    if (dst.empty()) return src.empty() ? Error::ok() : Error(ErrorCode::InvalidArgument);
+    return with_cached_plan<f64>(dst.size(), alloc, [&](const FftPlan1D& p, Arena& s) {
+        return p.exec(src, FftDirection::Inverse, norm, dst, s);
+    });
 }
 
-void fft_1d_real(ArrayRef<f64> src, MutArrayRef<c64> dst, FftNormalization norm) noexcept {
-    with_cached_plan<f64>(dst.size(), [&](const FftPlan1D& p) { p.exec_real_to_complex(src, dst, norm); });
+Error fft_1d_real(ArrayRef<f64> src, FftNormalization norm, MutArrayRef<c64> dst, Allocator* alloc) {
+    if (dst.empty()) return src.empty() ? Error::ok() : Error(ErrorCode::InvalidArgument);
+    return with_cached_plan<f64>(dst.size(), alloc, [&](const FftPlan1D& p, Arena& s) {
+        return p.exec_real_to_complex(src, norm, dst, s);
+    });
 }
 
-void rfft_1d(ArrayRef<f64> src, MutArrayRef<c64> half_dst, FftNormalization norm) noexcept {
+Error rfft_1d(ArrayRef<f64> src, FftNormalization norm, MutArrayRef<c64> half_dst, Allocator* alloc) {
     if (src.empty()) {
-        KEEL_ASSERT(half_dst.empty());
-        return;
+        return half_dst.empty() ? Error::ok() : Error(ErrorCode::InvalidArgument);
     }
-    const usize n = (half_dst.size() == src.size() / 2 + 1) ? src.size() : ((half_dst.size() - 1) * 2);
-    with_cached_plan<f64>(n, [&](const FftPlan1D& p) { p.exec_rfft(src, half_dst, norm); });
+    if (half_dst.empty()) {
+        return ErrorCode::InvalidArgument;
+    }
+    const usize n = (half_dst.size() == src.size() / 2 + 1)
+                        ? src.size()
+                        : ((half_dst.size() == 1) ? usize{1} : ((half_dst.size() - 1) * 2));
+    return with_cached_plan<f64>(n, alloc, [&](const FftPlan1D& p, Arena& s) {
+        return p.exec_rfft(src, norm, half_dst, s);
+    });
 }
 
-void irfft_1d(ArrayRef<c64> half_src, MutArrayRef<f64> dst, usize n, FftNormalization norm) noexcept {
-    KEEL_ASSERT(dst.size() == n);
-    with_cached_plan<f64>(n, [&](const FftPlan1D& p) { p.exec_irfft(half_src, dst, norm); });
+Error irfft_1d(ArrayRef<c64> half_src, usize n, FftNormalization norm,
+               MutArrayRef<f64> dst, Allocator* alloc) {
+    if (n == 0) {
+        return (half_src.empty() && dst.empty()) ? Error::ok() : Error(ErrorCode::InvalidArgument);
+    }
+    if (dst.size() != n || half_src.size() != n / 2 + 1) {
+        return ErrorCode::InvalidArgument;
+    }
+    return with_cached_plan<f64>(n, alloc, [&](const FftPlan1D& p, Arena& s) {
+        return p.exec_irfft(half_src, norm, dst, s);
+    });
 }
 
-void ifft_1d_symmetric(ArrayRef<c64> src, MutArrayRef<f64> dst, FftNormalization norm) noexcept {
-    with_cached_plan<f64>(dst.size(), [&](const FftPlan1D& p) { p.exec_symmetric_ifft(src, dst, norm); });
+Error ifft_1d_symmetric(ArrayRef<c64> src, FftNormalization norm, MutArrayRef<f64> dst, Allocator* alloc) {
+    if (dst.empty()) return src.empty() ? Error::ok() : Error(ErrorCode::InvalidArgument);
+    return with_cached_plan<f64>(dst.size(), alloc, [&](const FftPlan1D& p, Arena& s) {
+        return p.exec_symmetric_ifft(src, norm, dst, s);
+    });
 }
 
-void fft_1d_inplace(MutArrayRef<c32> buf, FftNormalization norm) noexcept {
-    with_cached_plan<f32>(buf.size(), [&](const FftPlan1DF32& p) { p.exec_inplace(buf, FftDirection::Forward, norm); });
+Error fft_1d_inplace(MutArrayRef<c32> buf, FftNormalization norm, Allocator* alloc) {
+    if (buf.empty()) return Error::ok();
+    return with_cached_plan<f32>(buf.size(), alloc, [&](const FftPlan1DF32& p, Arena& s) {
+        return p.exec_inplace(buf, FftDirection::Forward, norm, s);
+    });
 }
 
-void ifft_1d_inplace(MutArrayRef<c32> buf, FftNormalization norm) noexcept {
-    with_cached_plan<f32>(buf.size(), [&](const FftPlan1DF32& p) { p.exec_inplace(buf, FftDirection::Inverse, norm); });
+Error ifft_1d_inplace(MutArrayRef<c32> buf, FftNormalization norm, Allocator* alloc) {
+    if (buf.empty()) return Error::ok();
+    return with_cached_plan<f32>(buf.size(), alloc, [&](const FftPlan1DF32& p, Arena& s) {
+        return p.exec_inplace(buf, FftDirection::Inverse, norm, s);
+    });
 }
 
-void fft_1d(ArrayRef<c32> src, MutArrayRef<c32> dst, FftNormalization norm) noexcept {
-    with_cached_plan<f32>(dst.size(), [&](const FftPlan1DF32& p) { p.exec(src, dst, FftDirection::Forward, norm); });
+Error fft_1d(ArrayRef<c32> src, FftNormalization norm, MutArrayRef<c32> dst, Allocator* alloc) {
+    if (dst.empty()) return src.empty() ? Error::ok() : Error(ErrorCode::InvalidArgument);
+    return with_cached_plan<f32>(dst.size(), alloc, [&](const FftPlan1DF32& p, Arena& s) {
+        return p.exec(src, FftDirection::Forward, norm, dst, s);
+    });
 }
 
-void ifft_1d(ArrayRef<c32> src, MutArrayRef<c32> dst, FftNormalization norm) noexcept {
-    with_cached_plan<f32>(dst.size(), [&](const FftPlan1DF32& p) { p.exec(src, dst, FftDirection::Inverse, norm); });
+Error ifft_1d(ArrayRef<c32> src, FftNormalization norm, MutArrayRef<c32> dst, Allocator* alloc) {
+    if (dst.empty()) return src.empty() ? Error::ok() : Error(ErrorCode::InvalidArgument);
+    return with_cached_plan<f32>(dst.size(), alloc, [&](const FftPlan1DF32& p, Arena& s) {
+        return p.exec(src, FftDirection::Inverse, norm, dst, s);
+    });
 }
 
-void fft_1d_real(ArrayRef<f32> src, MutArrayRef<c32> dst, FftNormalization norm) noexcept {
-    with_cached_plan<f32>(dst.size(), [&](const FftPlan1DF32& p) { p.exec_real_to_complex(src, dst, norm); });
+Error fft_1d_real(ArrayRef<f32> src, FftNormalization norm, MutArrayRef<c32> dst, Allocator* alloc) {
+    if (dst.empty()) return src.empty() ? Error::ok() : Error(ErrorCode::InvalidArgument);
+    return with_cached_plan<f32>(dst.size(), alloc, [&](const FftPlan1DF32& p, Arena& s) {
+        return p.exec_real_to_complex(src, norm, dst, s);
+    });
 }
 
-void rfft_1d(ArrayRef<f32> src, MutArrayRef<c32> half_dst, FftNormalization norm) noexcept {
+Error rfft_1d(ArrayRef<f32> src, FftNormalization norm, MutArrayRef<c32> half_dst, Allocator* alloc) {
     if (src.empty()) {
-        KEEL_ASSERT(half_dst.empty());
-        return;
+        return half_dst.empty() ? Error::ok() : Error(ErrorCode::InvalidArgument);
     }
-    const usize n = (half_dst.size() == src.size() / 2 + 1) ? src.size() : ((half_dst.size() - 1) * 2);
-    with_cached_plan<f32>(n, [&](const FftPlan1DF32& p) { p.exec_rfft(src, half_dst, norm); });
+    if (half_dst.empty()) {
+        return ErrorCode::InvalidArgument;
+    }
+    const usize n = (half_dst.size() == src.size() / 2 + 1)
+                        ? src.size()
+                        : ((half_dst.size() == 1) ? usize{1} : ((half_dst.size() - 1) * 2));
+    return with_cached_plan<f32>(n, alloc, [&](const FftPlan1DF32& p, Arena& s) {
+        return p.exec_rfft(src, norm, half_dst, s);
+    });
 }
 
-void irfft_1d(ArrayRef<c32> half_src, MutArrayRef<f32> dst, usize n, FftNormalization norm) noexcept {
-    KEEL_ASSERT(dst.size() == n);
-    with_cached_plan<f32>(n, [&](const FftPlan1DF32& p) { p.exec_irfft(half_src, dst, norm); });
+Error irfft_1d(ArrayRef<c32> half_src, usize n, FftNormalization norm,
+               MutArrayRef<f32> dst, Allocator* alloc) {
+    if (n == 0) {
+        return (half_src.empty() && dst.empty()) ? Error::ok() : Error(ErrorCode::InvalidArgument);
+    }
+    if (dst.size() != n || half_src.size() != n / 2 + 1) {
+        return ErrorCode::InvalidArgument;
+    }
+    return with_cached_plan<f32>(n, alloc, [&](const FftPlan1DF32& p, Arena& s) {
+        return p.exec_irfft(half_src, norm, dst, s);
+    });
 }
 
-void ifft_1d_symmetric(ArrayRef<c32> src, MutArrayRef<f32> dst, FftNormalization norm) noexcept {
-    with_cached_plan<f32>(dst.size(), [&](const FftPlan1DF32& p) { p.exec_symmetric_ifft(src, dst, norm); });
+Error ifft_1d_symmetric(ArrayRef<c32> src, FftNormalization norm, MutArrayRef<f32> dst, Allocator* alloc) {
+    if (dst.empty()) return src.empty() ? Error::ok() : Error(ErrorCode::InvalidArgument);
+    return with_cached_plan<f32>(dst.size(), alloc, [&](const FftPlan1DF32& p, Arena& s) {
+        return p.exec_symmetric_ifft(src, norm, dst, s);
+    });
 }
 
 // ============================================================================
 // Stateless Batched Wrappers (f64 & f32)
 // ============================================================================
 
-void fft_batch(ArrayRef<c64> src, MutArrayRef<c64> dst, const FftBatchLayout& layout,
-               FftDirection dir, FftNormalization norm) noexcept {
-    with_cached_plan<f64>(layout.effective_fft_len(),
-                          [&](const FftPlan1D& p) { p.exec_batch(src, dst, layout, dir, norm); });
+Error fft_batch(ArrayRef<c64> src, const FftBatchLayout& layout,
+                FftDirection dir, FftNormalization norm, MutArrayRef<c64> dst, Allocator* alloc) {
+    if (layout.effective_fft_len() == 0) {
+        return (layout.outer_count == 0 || layout.inner_count == 0)
+                   ? Error::ok()
+                   : Error(ErrorCode::InvalidArgument);
+    }
+    return with_cached_plan<f64>(layout.effective_fft_len(), alloc, [&](const FftPlan1D& p, Arena& s) {
+        return p.exec_batch(src, layout, dir, norm, dst, s);
+    });
 }
 
-void fft_batch_real(ArrayRef<f64> src, MutArrayRef<c64> dst, const FftBatchLayout& layout,
-                    FftNormalization norm) noexcept {
-    with_cached_plan<f64>(layout.effective_fft_len(),
-                          [&](const FftPlan1D& p) { p.exec_batch_real(src, dst, layout, norm); });
+Error fft_batch_real(ArrayRef<f64> src, const FftBatchLayout& layout,
+                     FftNormalization norm, MutArrayRef<c64> dst, Allocator* alloc) {
+    if (layout.effective_fft_len() == 0) {
+        return (layout.outer_count == 0 || layout.inner_count == 0)
+                   ? Error::ok()
+                   : Error(ErrorCode::InvalidArgument);
+    }
+    return with_cached_plan<f64>(layout.effective_fft_len(), alloc, [&](const FftPlan1D& p, Arena& s) {
+        return p.exec_batch_real(src, layout, norm, dst, s);
+    });
 }
 
-void rfft_batch(ArrayRef<f64> src, MutArrayRef<c64> half_dst, const FftBatchLayout& layout,
-                FftNormalization norm) noexcept {
-    with_cached_plan<f64>(layout.effective_fft_len(),
-                          [&](const FftPlan1D& p) { p.exec_batch_rfft(src, half_dst, layout, norm); });
+Error rfft_batch(ArrayRef<f64> src, const FftBatchLayout& layout,
+                 FftNormalization norm, MutArrayRef<c64> half_dst, Allocator* alloc) {
+    if (layout.effective_fft_len() == 0) {
+        return (layout.outer_count == 0 || layout.inner_count == 0)
+                   ? Error::ok()
+                   : Error(ErrorCode::InvalidArgument);
+    }
+    return with_cached_plan<f64>(layout.effective_fft_len(), alloc, [&](const FftPlan1D& p, Arena& s) {
+        return p.exec_batch_rfft(src, layout, norm, half_dst, s);
+    });
 }
 
-void irfft_batch(ArrayRef<c64> half_src, MutArrayRef<f64> dst, const FftBatchLayout& layout,
-                 FftNormalization norm) noexcept {
-    const usize n = (layout.fft_len > 0) ? layout.fft_len : ((layout.input_len > 0) ? (layout.input_len - 1) * 2 : 0);
-    with_cached_plan<f64>(n, [&](const FftPlan1D& p) { p.exec_batch_irfft(half_src, dst, layout, norm); });
+Error irfft_batch(ArrayRef<c64> half_src, const FftBatchLayout& layout,
+                  FftNormalization norm, MutArrayRef<f64> dst, Allocator* alloc) {
+    const usize n = (layout.fft_len > 0)
+                        ? layout.fft_len
+                        : ((layout.input_len == 0)
+                               ? usize{0}
+                               : ((layout.input_len == 1) ? usize{1} : (layout.input_len - 1) * 2));
+    if (n == 0) {
+        return (layout.outer_count == 0 || layout.inner_count == 0)
+                   ? Error::ok()
+                   : Error(ErrorCode::InvalidArgument);
+    }
+    return with_cached_plan<f64>(n, alloc, [&](const FftPlan1D& p, Arena& s) {
+        return p.exec_batch_irfft(half_src, layout, norm, dst, s);
+    });
 }
 
-void ifft_batch_symmetric(ArrayRef<c64> src, MutArrayRef<f64> dst, const FftBatchLayout& layout,
-                          FftNormalization norm) noexcept {
-    with_cached_plan<f64>(layout.effective_fft_len(),
-                          [&](const FftPlan1D& p) { p.exec_batch_symmetric_ifft(src, dst, layout, norm); });
+Error ifft_batch_symmetric(ArrayRef<c64> src, const FftBatchLayout& layout,
+                           FftNormalization norm, MutArrayRef<f64> dst, Allocator* alloc) {
+    if (layout.effective_fft_len() == 0) {
+        return (layout.outer_count == 0 || layout.inner_count == 0)
+                   ? Error::ok()
+                   : Error(ErrorCode::InvalidArgument);
+    }
+    return with_cached_plan<f64>(layout.effective_fft_len(), alloc, [&](const FftPlan1D& p, Arena& s) {
+        return p.exec_batch_symmetric_ifft(src, layout, norm, dst, s);
+    });
 }
 
-void fft_batch(ArrayRef<c32> src, MutArrayRef<c32> dst, const FftBatchLayout& layout,
-               FftDirection dir, FftNormalization norm) noexcept {
-    with_cached_plan<f32>(layout.effective_fft_len(),
-                          [&](const FftPlan1DF32& p) { p.exec_batch(src, dst, layout, dir, norm); });
+Error fft_batch(ArrayRef<c32> src, const FftBatchLayout& layout,
+                FftDirection dir, FftNormalization norm, MutArrayRef<c32> dst, Allocator* alloc) {
+    if (layout.effective_fft_len() == 0) {
+        return (layout.outer_count == 0 || layout.inner_count == 0)
+                   ? Error::ok()
+                   : Error(ErrorCode::InvalidArgument);
+    }
+    return with_cached_plan<f32>(layout.effective_fft_len(), alloc, [&](const FftPlan1DF32& p, Arena& s) {
+        return p.exec_batch(src, layout, dir, norm, dst, s);
+    });
 }
 
-void fft_batch_real(ArrayRef<f32> src, MutArrayRef<c32> dst, const FftBatchLayout& layout,
-                    FftNormalization norm) noexcept {
-    with_cached_plan<f32>(layout.effective_fft_len(),
-                          [&](const FftPlan1DF32& p) { p.exec_batch_real(src, dst, layout, norm); });
+Error fft_batch_real(ArrayRef<f32> src, const FftBatchLayout& layout,
+                     FftNormalization norm, MutArrayRef<c32> dst, Allocator* alloc) {
+    if (layout.effective_fft_len() == 0) {
+        return (layout.outer_count == 0 || layout.inner_count == 0)
+                   ? Error::ok()
+                   : Error(ErrorCode::InvalidArgument);
+    }
+    return with_cached_plan<f32>(layout.effective_fft_len(), alloc, [&](const FftPlan1DF32& p, Arena& s) {
+        return p.exec_batch_real(src, layout, norm, dst, s);
+    });
 }
 
-void rfft_batch(ArrayRef<f32> src, MutArrayRef<c32> half_dst, const FftBatchLayout& layout,
-                FftNormalization norm) noexcept {
-    with_cached_plan<f32>(layout.effective_fft_len(),
-                          [&](const FftPlan1DF32& p) { p.exec_batch_rfft(src, half_dst, layout, norm); });
+Error rfft_batch(ArrayRef<f32> src, const FftBatchLayout& layout,
+                 FftNormalization norm, MutArrayRef<c32> half_dst, Allocator* alloc) {
+    if (layout.effective_fft_len() == 0) {
+        return (layout.outer_count == 0 || layout.inner_count == 0)
+                   ? Error::ok()
+                   : Error(ErrorCode::InvalidArgument);
+    }
+    return with_cached_plan<f32>(layout.effective_fft_len(), alloc, [&](const FftPlan1DF32& p, Arena& s) {
+        return p.exec_batch_rfft(src, layout, norm, half_dst, s);
+    });
 }
 
-void irfft_batch(ArrayRef<c32> half_src, MutArrayRef<f32> dst, const FftBatchLayout& layout,
-                 FftNormalization norm) noexcept {
-    const usize n = (layout.fft_len > 0) ? layout.fft_len : ((layout.input_len > 0) ? (layout.input_len - 1) * 2 : 0);
-    with_cached_plan<f32>(n, [&](const FftPlan1DF32& p) { p.exec_batch_irfft(half_src, dst, layout, norm); });
+Error irfft_batch(ArrayRef<c32> half_src, const FftBatchLayout& layout,
+                  FftNormalization norm, MutArrayRef<f32> dst, Allocator* alloc) {
+    const usize n = (layout.fft_len > 0)
+                        ? layout.fft_len
+                        : ((layout.input_len == 0)
+                               ? usize{0}
+                               : ((layout.input_len == 1) ? usize{1} : (layout.input_len - 1) * 2));
+    if (n == 0) {
+        return (layout.outer_count == 0 || layout.inner_count == 0)
+                   ? Error::ok()
+                   : Error(ErrorCode::InvalidArgument);
+    }
+    return with_cached_plan<f32>(n, alloc, [&](const FftPlan1DF32& p, Arena& s) {
+        return p.exec_batch_irfft(half_src, layout, norm, dst, s);
+    });
 }
 
-void ifft_batch_symmetric(ArrayRef<c32> src, MutArrayRef<f32> dst, const FftBatchLayout& layout,
-                          FftNormalization norm) noexcept {
-    with_cached_plan<f32>(layout.effective_fft_len(),
-                          [&](const FftPlan1DF32& p) { p.exec_batch_symmetric_ifft(src, dst, layout, norm); });
+Error ifft_batch_symmetric(ArrayRef<c32> src, const FftBatchLayout& layout,
+                           FftNormalization norm, MutArrayRef<f32> dst, Allocator* alloc) {
+    if (layout.effective_fft_len() == 0) {
+        return (layout.outer_count == 0 || layout.inner_count == 0)
+                   ? Error::ok()
+                   : Error(ErrorCode::InvalidArgument);
+    }
+    return with_cached_plan<f32>(layout.effective_fft_len(), alloc, [&](const FftPlan1DF32& p, Arena& s) {
+        return p.exec_batch_symmetric_ifft(src, layout, norm, dst, s);
+    });
 }
 
 // ============================================================================
-// High-Level 2-D Transforms (Explicit FftStorageOrder, f64 & f32)
+// High-Level 2-D Transforms (Column-Major MatRef & Row-Major RowMatRef)
 // ============================================================================
 
-void fft_2d(ArrayRef<c64> src, MutArrayRef<c64> dst, usize rows, usize cols,
-            FftStorageOrder order, FftDirection dir, FftNormalization norm, Arena& scratch) noexcept {
-    const usize outer_n = (order == FftStorageOrder::RowMajor) ? rows : cols;
-    const usize contig_n = (order == FftStorageOrder::RowMajor) ? cols : rows;
-    fft_2d_canonical<f64>(src, dst, outer_n, contig_n, dir, norm, scratch);
+// --- f64 Column-Major (`MatRef` / `MutMatRef`) ---
+Error fft_2d(MatRef<c64> src, FftDirection dir, FftNormalization norm,
+             MutMatRef<c64> dst, Arena& scratch) {
+    if (src.empty() && dst.empty()) return Error::ok();
+    if (src.rows() != dst.rows() || src.cols() != dst.cols()) return ErrorCode::InvalidArgument;
+    return fft_2d_canonical<f64>(src.flat(), dst.flat(), src.cols(), src.rows(), dir, norm, scratch);
 }
 
-void fft_2d(ArrayRef<c64> src, MutArrayRef<c64> dst, usize rows, usize cols,
-            FftStorageOrder order, FftDirection dir, FftNormalization norm) noexcept {
-    ArenaTemp s = keel::get_scratch();
-    fft_2d(src, dst, rows, cols, order, dir, norm, s.arena());
+Error fft_2d(MatRef<c64> src, FftDirection dir, FftNormalization norm,
+             MutMatRef<c64> dst, Allocator* alloc) {
+    ArenaTemp s = keel::get_scratch(alloc);
+    return fft_2d(src, dir, norm, dst, s.arena());
 }
 
-void rfft_2d(ArrayRef<f64> src, MutArrayRef<c64> half_dst, usize rows, usize cols,
-             FftStorageOrder order, FftNormalization norm, Arena& scratch) noexcept {
-    const usize outer_n = (order == FftStorageOrder::RowMajor) ? rows : cols;
-    const usize contig_n = (order == FftStorageOrder::RowMajor) ? cols : rows;
-    rfft_2d_canonical<f64>(src, half_dst, outer_n, contig_n, norm, scratch);
+Error rfft_2d(MatRef<f64> src, FftNormalization norm, MutMatRef<c64> half_dst, Arena& scratch) {
+    if (src.empty() && half_dst.empty()) return Error::ok();
+    if (src.empty() || half_dst.rows() != src.rows() / 2 + 1 || half_dst.cols() != src.cols()) {
+        return ErrorCode::InvalidArgument;
+    }
+    return rfft_2d_canonical<f64>(src.flat(), half_dst.flat(), src.cols(), src.rows(), norm, scratch);
 }
 
-void rfft_2d(ArrayRef<f64> src, MutArrayRef<c64> half_dst, usize rows, usize cols,
-             FftStorageOrder order, FftNormalization norm) noexcept {
-    ArenaTemp s = keel::get_scratch();
-    rfft_2d(src, half_dst, rows, cols, order, norm, s.arena());
+Error rfft_2d(MatRef<f64> src, FftNormalization norm, MutMatRef<c64> half_dst, Allocator* alloc) {
+    ArenaTemp s = keel::get_scratch(alloc);
+    return rfft_2d(src, norm, half_dst, s.arena());
 }
 
-void irfft_2d(ArrayRef<c64> half_src, MutArrayRef<f64> dst, usize rows, usize cols,
-              FftStorageOrder order, FftNormalization norm, Arena& scratch) noexcept {
-    const usize outer_n = (order == FftStorageOrder::RowMajor) ? rows : cols;
-    const usize contig_n = (order == FftStorageOrder::RowMajor) ? cols : rows;
-    irfft_2d_canonical<f64>(half_src, dst, outer_n, contig_n, norm, scratch);
+Error irfft_2d(MatRef<c64> half_src, FftNormalization norm, MutMatRef<f64> dst, Arena& scratch) {
+    if (half_src.empty() && dst.empty()) return Error::ok();
+    if (dst.empty() || half_src.rows() != dst.rows() / 2 + 1 || half_src.cols() != dst.cols()) {
+        return ErrorCode::InvalidArgument;
+    }
+    return irfft_2d_canonical<f64>(half_src.flat(), dst.flat(), dst.cols(), dst.rows(), norm, scratch);
 }
 
-void irfft_2d(ArrayRef<c64> half_src, MutArrayRef<f64> dst, usize rows, usize cols,
-              FftStorageOrder order, FftNormalization norm) noexcept {
-    ArenaTemp s = keel::get_scratch();
-    irfft_2d(half_src, dst, rows, cols, order, norm, s.arena());
+Error irfft_2d(MatRef<c64> half_src, FftNormalization norm, MutMatRef<f64> dst, Allocator* alloc) {
+    ArenaTemp s = keel::get_scratch(alloc);
+    return irfft_2d(half_src, norm, dst, s.arena());
 }
 
-void fft_2d(ArrayRef<c32> src, MutArrayRef<c32> dst, usize rows, usize cols,
-            FftStorageOrder order, FftDirection dir, FftNormalization norm, Arena& scratch) noexcept {
-    const usize outer_n = (order == FftStorageOrder::RowMajor) ? rows : cols;
-    const usize contig_n = (order == FftStorageOrder::RowMajor) ? cols : rows;
-    fft_2d_canonical<f32>(src, dst, outer_n, contig_n, dir, norm, scratch);
+// --- f64 Row-Major (`RowMatRef` / `MutRowMatRef`) ---
+Error fft_2d(RowMatRef<c64> src, FftDirection dir, FftNormalization norm,
+             MutRowMatRef<c64> dst, Arena& scratch) {
+    if (src.empty() && dst.empty()) return Error::ok();
+    if (src.rows() != dst.rows() || src.cols() != dst.cols()) return ErrorCode::InvalidArgument;
+    return fft_2d_canonical<f64>(src.flat(), dst.flat(), src.rows(), src.cols(), dir, norm, scratch);
 }
 
-void fft_2d(ArrayRef<c32> src, MutArrayRef<c32> dst, usize rows, usize cols,
-            FftStorageOrder order, FftDirection dir, FftNormalization norm) noexcept {
-    ArenaTemp s = keel::get_scratch();
-    fft_2d(src, dst, rows, cols, order, dir, norm, s.arena());
+Error fft_2d(RowMatRef<c64> src, FftDirection dir, FftNormalization norm,
+             MutRowMatRef<c64> dst, Allocator* alloc) {
+    ArenaTemp s = keel::get_scratch(alloc);
+    return fft_2d(src, dir, norm, dst, s.arena());
 }
 
-void rfft_2d(ArrayRef<f32> src, MutArrayRef<c32> half_dst, usize rows, usize cols,
-             FftStorageOrder order, FftNormalization norm, Arena& scratch) noexcept {
-    const usize outer_n = (order == FftStorageOrder::RowMajor) ? rows : cols;
-    const usize contig_n = (order == FftStorageOrder::RowMajor) ? cols : rows;
-    rfft_2d_canonical<f32>(src, half_dst, outer_n, contig_n, norm, scratch);
+Error rfft_2d(RowMatRef<f64> src, FftNormalization norm, MutRowMatRef<c64> half_dst, Arena& scratch) {
+    if (src.empty() && half_dst.empty()) return Error::ok();
+    if (src.empty() || half_dst.rows() != src.rows() || half_dst.cols() != src.cols() / 2 + 1) {
+        return ErrorCode::InvalidArgument;
+    }
+    return rfft_2d_canonical<f64>(src.flat(), half_dst.flat(), src.rows(), src.cols(), norm, scratch);
 }
 
-void rfft_2d(ArrayRef<f32> src, MutArrayRef<c32> half_dst, usize rows, usize cols,
-             FftStorageOrder order, FftNormalization norm) noexcept {
-    ArenaTemp s = keel::get_scratch();
-    rfft_2d(src, half_dst, rows, cols, order, norm, s.arena());
+Error rfft_2d(RowMatRef<f64> src, FftNormalization norm, MutRowMatRef<c64> half_dst, Allocator* alloc) {
+    ArenaTemp s = keel::get_scratch(alloc);
+    return rfft_2d(src, norm, half_dst, s.arena());
 }
 
-void irfft_2d(ArrayRef<c32> half_src, MutArrayRef<f32> dst, usize rows, usize cols,
-              FftStorageOrder order, FftNormalization norm, Arena& scratch) noexcept {
-    const usize outer_n = (order == FftStorageOrder::RowMajor) ? rows : cols;
-    const usize contig_n = (order == FftStorageOrder::RowMajor) ? cols : rows;
-    irfft_2d_canonical<f32>(half_src, dst, outer_n, contig_n, norm, scratch);
+Error irfft_2d(RowMatRef<c64> half_src, FftNormalization norm, MutRowMatRef<f64> dst, Arena& scratch) {
+    if (half_src.empty() && dst.empty()) return Error::ok();
+    if (dst.empty() || half_src.rows() != dst.rows() || half_src.cols() != dst.cols() / 2 + 1) {
+        return ErrorCode::InvalidArgument;
+    }
+    return irfft_2d_canonical<f64>(half_src.flat(), dst.flat(), dst.rows(), dst.cols(), norm, scratch);
 }
 
-void irfft_2d(ArrayRef<c32> half_src, MutArrayRef<f32> dst, usize rows, usize cols,
-              FftStorageOrder order, FftNormalization norm) noexcept {
-    ArenaTemp s = keel::get_scratch();
-    irfft_2d(half_src, dst, rows, cols, order, norm, s.arena());
+Error irfft_2d(RowMatRef<c64> half_src, FftNormalization norm, MutRowMatRef<f64> dst, Allocator* alloc) {
+    ArenaTemp s = keel::get_scratch(alloc);
+    return irfft_2d(half_src, norm, dst, s.arena());
+}
+
+// --- f32 Column-Major (`MatRef` / `MutMatRef`) ---
+Error fft_2d(MatRef<c32> src, FftDirection dir, FftNormalization norm,
+             MutMatRef<c32> dst, Arena& scratch) {
+    if (src.empty() && dst.empty()) return Error::ok();
+    if (src.rows() != dst.rows() || src.cols() != dst.cols()) return ErrorCode::InvalidArgument;
+    return fft_2d_canonical<f32>(src.flat(), dst.flat(), src.cols(), src.rows(), dir, norm, scratch);
+}
+
+Error fft_2d(MatRef<c32> src, FftDirection dir, FftNormalization norm,
+             MutMatRef<c32> dst, Allocator* alloc) {
+    ArenaTemp s = keel::get_scratch(alloc);
+    return fft_2d(src, dir, norm, dst, s.arena());
+}
+
+Error rfft_2d(MatRef<f32> src, FftNormalization norm, MutMatRef<c32> half_dst, Arena& scratch) {
+    if (src.empty() && half_dst.empty()) return Error::ok();
+    if (src.empty() || half_dst.rows() != src.rows() / 2 + 1 || half_dst.cols() != src.cols()) {
+        return ErrorCode::InvalidArgument;
+    }
+    return rfft_2d_canonical<f32>(src.flat(), half_dst.flat(), src.cols(), src.rows(), norm, scratch);
+}
+
+Error rfft_2d(MatRef<f32> src, FftNormalization norm, MutMatRef<c32> half_dst, Allocator* alloc) {
+    ArenaTemp s = keel::get_scratch(alloc);
+    return rfft_2d(src, norm, half_dst, s.arena());
+}
+
+Error irfft_2d(MatRef<c32> half_src, FftNormalization norm, MutMatRef<f32> dst, Arena& scratch) {
+    if (half_src.empty() && dst.empty()) return Error::ok();
+    if (dst.empty() || half_src.rows() != dst.rows() / 2 + 1 || half_src.cols() != dst.cols()) {
+        return ErrorCode::InvalidArgument;
+    }
+    return irfft_2d_canonical<f32>(half_src.flat(), dst.flat(), dst.cols(), dst.rows(), norm, scratch);
+}
+
+Error irfft_2d(MatRef<c32> half_src, FftNormalization norm, MutMatRef<f32> dst, Allocator* alloc) {
+    ArenaTemp s = keel::get_scratch(alloc);
+    return irfft_2d(half_src, norm, dst, s.arena());
+}
+
+// --- f32 Row-Major (`RowMatRef` / `MutRowMatRef`) ---
+Error fft_2d(RowMatRef<c32> src, FftDirection dir, FftNormalization norm,
+             MutRowMatRef<c32> dst, Arena& scratch) {
+    if (src.empty() && dst.empty()) return Error::ok();
+    if (src.rows() != dst.rows() || src.cols() != dst.cols()) return ErrorCode::InvalidArgument;
+    return fft_2d_canonical<f32>(src.flat(), dst.flat(), src.rows(), src.cols(), dir, norm, scratch);
+}
+
+Error fft_2d(RowMatRef<c32> src, FftDirection dir, FftNormalization norm,
+             MutRowMatRef<c32> dst, Allocator* alloc) {
+    ArenaTemp s = keel::get_scratch(alloc);
+    return fft_2d(src, dir, norm, dst, s.arena());
+}
+
+Error rfft_2d(RowMatRef<f32> src, FftNormalization norm, MutRowMatRef<c32> half_dst, Arena& scratch) {
+    if (src.empty() && half_dst.empty()) return Error::ok();
+    if (src.empty() || half_dst.rows() != src.rows() || half_dst.cols() != src.cols() / 2 + 1) {
+        return ErrorCode::InvalidArgument;
+    }
+    return rfft_2d_canonical<f32>(src.flat(), half_dst.flat(), src.rows(), src.cols(), norm, scratch);
+}
+
+Error rfft_2d(RowMatRef<f32> src, FftNormalization norm, MutRowMatRef<c32> half_dst, Allocator* alloc) {
+    ArenaTemp s = keel::get_scratch(alloc);
+    return rfft_2d(src, norm, half_dst, s.arena());
+}
+
+Error irfft_2d(RowMatRef<c32> half_src, FftNormalization norm, MutRowMatRef<f32> dst, Arena& scratch) {
+    if (half_src.empty() && dst.empty()) return Error::ok();
+    if (dst.empty() || half_src.rows() != dst.rows() || half_src.cols() != dst.cols() / 2 + 1) {
+        return ErrorCode::InvalidArgument;
+    }
+    return irfft_2d_canonical<f32>(half_src.flat(), dst.flat(), dst.rows(), dst.cols(), norm, scratch);
+}
+
+Error irfft_2d(RowMatRef<c32> half_src, FftNormalization norm, MutRowMatRef<f32> dst, Allocator* alloc) {
+    ArenaTemp s = keel::get_scratch(alloc);
+    return irfft_2d(half_src, norm, dst, s.arena());
 }
 
 } // namespace keel::fft

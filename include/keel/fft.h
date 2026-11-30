@@ -3,10 +3,9 @@
 #include "keel/arena.h"
 #include "keel/array.h"
 #include "keel/complex.h"
+#include "keel/error.h"
+#include "keel/md_ref.h"
 #include "keel/result.h"
-
-#define KEEL_FFT_HAS_ARENA_EXEC 1
-#define KEEL_FFT_HAS_2D 1
 
 namespace keel::fft {
 
@@ -34,6 +33,14 @@ enum class FftAlgorithm : u8 {
 
 namespace detail {
 
+template <typename T>
+struct Identity {
+    using Type = T;
+};
+
+template <typename T>
+using NonDeduced = typename Identity<T>::Type;
+
 [[nodiscard]] constexpr usize sat_mul(usize a, usize b) noexcept {
     if (a == 0 || b == 0) return 0;
     if (a > Limits<usize>::kMax / b) return Limits<usize>::kMax;
@@ -57,13 +64,14 @@ template <typename T>
 constexpr void rotate_left_inplace(MutArrayRef<T> buf, usize pivot) noexcept {
     const usize n = buf.size();
     if (n <= 1 || pivot == 0 || pivot >= n) return;
-    reverse_slice(MutArrayRef<T>(buf.data(), pivot));
-    reverse_slice(MutArrayRef<T>(buf.data() + pivot, n - pivot));
+    reverse_slice(buf.slice(0, pivot));
+    reverse_slice(buf.slice(pivot, n - pivot));
     reverse_slice(buf);
 }
 
 template <typename T>
-constexpr void swap_blocks(T* a, T* b, usize len) noexcept {
+constexpr void swap_blocks(MutArrayRef<T> a, MutArrayRef<T> b) noexcept {
+    const usize len = a.size();
     for (usize i = 0; i < len; ++i) {
         const T tmp = a[i];
         a[i] = b[i];
@@ -72,22 +80,25 @@ constexpr void swap_blocks(T* a, T* b, usize len) noexcept {
 }
 
 template <typename T>
-constexpr void reverse_blocks(T* base, usize block_count, usize block_len) noexcept {
+constexpr void reverse_blocks(MutArrayRef<T> buf, usize block_count, usize block_len) noexcept {
     usize lo = 0;
     usize hi = block_count;
     while (lo + 1 < hi) {
         --hi;
-        swap_blocks(base + lo * block_len, base + hi * block_len, block_len);
+        swap_blocks(buf.slice(lo * block_len, block_len),
+                    buf.slice(hi * block_len, block_len));
         ++lo;
     }
 }
 
 template <typename T>
-constexpr void rotate_blocks_left_inplace(T* base, usize block_count, usize pivot_block, usize block_len) noexcept {
+constexpr void rotate_blocks_left_inplace(
+    MutArrayRef<T> buf, usize block_count, usize pivot_block, usize block_len) noexcept {
     if (block_count <= 1 || pivot_block == 0 || pivot_block >= block_count || block_len == 0) return;
-    reverse_blocks(base, pivot_block, block_len);
-    reverse_blocks(base + pivot_block * block_len, block_count - pivot_block, block_len);
-    reverse_blocks(base, block_count, block_len);
+    reverse_blocks(buf, pivot_block, block_len);
+    reverse_blocks(buf.slice(pivot_block * block_len, (block_count - pivot_block) * block_len),
+                   block_count - pivot_block, block_len);
+    reverse_blocks(buf, block_count, block_len);
 }
 
 } // namespace detail
@@ -100,7 +111,8 @@ constexpr void rotate_blocks_left_inplace(T* base, usize block_count, usize pivo
 // Total complex element count for a 2-D `rfft_2d` / `irfft_2d` buffer:
 // - `ColMajor`: `(rows / 2 + 1) * cols` (contiguous `rows` axis is compressed)
 // - `RowMajor`: `rows * (cols / 2 + 1)` (contiguous `cols` axis is compressed)
-[[nodiscard]] constexpr usize rfft_2d_complex_count(usize rows, usize cols, FftStorageOrder order) noexcept {
+[[nodiscard]] constexpr usize rfft_2d_complex_count(
+    usize rows, usize cols, FftStorageOrder order = FftStorageOrder::ColMajor) noexcept {
     if (rows == 0 || cols == 0) return 0;
     return (order == FftStorageOrder::ColMajor)
                ? detail::sat_mul(rows / 2 + 1, cols)
@@ -152,9 +164,11 @@ struct FftBatchLayout {
 
     // Column-major N-D tensor with shape `dims` transforming along `axis` (0-indexed).
     // Pass `dst_axis_len = actual_fft_len / 2 + 1` when building a layout for `rfft_batch`.
-    [[nodiscard]] static constexpr FftBatchLayout from_col_major(
+    [[nodiscard]] static constexpr Result<FftBatchLayout> from_col_major(
         ArrayRef<usize> dims, usize axis, usize target_fft_len = 0, usize dst_axis_len = 0) noexcept {
-        KEEL_ASSERT(axis < dims.size());
+        if (axis >= dims.size()) {
+            return ErrorCode::InvalidArgument;
+        }
         usize inner = 1;
         for (usize d = 0; d < axis; ++d) {
             inner = detail::sat_mul(inner, dims[d]);
@@ -193,9 +207,11 @@ struct FftBatchLayout {
     }
 
     // Row-major N-D tensor with shape `dims` transforming along `axis` (0-indexed).
-    [[nodiscard]] static constexpr FftBatchLayout from_row_major(
+    [[nodiscard]] static constexpr Result<FftBatchLayout> from_row_major(
         ArrayRef<usize> dims, usize axis, usize target_fft_len = 0, usize dst_axis_len = 0) noexcept {
-        KEEL_ASSERT(axis < dims.size());
+        if (axis >= dims.size()) {
+            return ErrorCode::InvalidArgument;
+        }
         usize outer = 1;
         for (usize d = 0; d < axis; ++d) {
             outer = detail::sat_mul(outer, dims[d]);
@@ -235,12 +251,6 @@ struct FftBatchLayout {
 };
 
 // Reusable 1-D FFT plan templated on scalar precision `T` (`f64` or `f32`).
-// - Smooth `{2, 3, 5}` sizes (including all powers of two `2^k`) use a self-sorting SIMD Stockham
-//   mixed-radix `{2, 3, 4, 5, 8}` SoA pipeline with pre-packed per-stage twiddles and fused AoS<->SoA entry/exit.
-// - Arbitrary prime / rough composite sizes use Bluestein's exact `u64`-phase chirp-z convolution.
-// - All even sizes (`n % 2 == 0`) accelerate `rfft` / `irfft` via a half-size `n/2` complex plan + SIMD twist.
-// - Standard `exec*` calls borrow workspace from `keel::get_scratch()`; real-time audio callers can pass an
-//   explicit pre-allocated `Arena& scratch` (`scratch_bytes()` gives the exact upper bound) for zero TLS/OS activity.
 template <typename T>
     requires(IsSame<T, f32> || IsSame<T, f64>)
 class FftPlan1DT {
@@ -274,7 +284,7 @@ public:
     // Creates a plan for transform length `n` (`1 <= n <= 2^30`).
     [[nodiscard]] static Result<FftPlan1DT> create(usize n, Allocator* alloc = nullptr);
 
-    [[nodiscard]] FftPlan1DT clone(Allocator* alloc = nullptr) const;
+    [[nodiscard]] Result<FftPlan1DT> clone(Allocator* alloc = nullptr) const;
 
     [[nodiscard]] usize size() const noexcept;
     [[nodiscard]] bool empty() const noexcept { return m_impl == nullptr; }
@@ -286,122 +296,124 @@ public:
 
     // --- 1-D Transforms (Thread-Local Scratch via keel::get_scratch) ---
 
-    void exec_inplace(MutArrayRef<ComplexType> buf,
-                      FftDirection dir = FftDirection::Forward,
-                      FftNormalization norm = FftNormalization::Backward) const noexcept;
+    [[nodiscard]] Error exec_inplace(MutArrayRef<ComplexType> buf,
+                                     FftDirection dir = FftDirection::Forward,
+                                     FftNormalization norm = FftNormalization::Backward) const;
 
-    void exec(ArrayRef<ComplexType> src,
-              MutArrayRef<ComplexType> dst,
-              FftDirection dir = FftDirection::Forward,
-              FftNormalization norm = FftNormalization::Backward) const noexcept;
+    [[nodiscard]] Error exec(ArrayRef<ComplexType> src, MutArrayRef<ComplexType> dst) const {
+        return exec(src, FftDirection::Forward, FftNormalization::Backward, dst);
+    }
+    [[nodiscard]] Error exec(ArrayRef<ComplexType> src, FftDirection dir,
+                             MutArrayRef<ComplexType> dst) const {
+        return exec(src, dir, FftNormalization::Backward, dst);
+    }
+    [[nodiscard]] Error exec(ArrayRef<ComplexType> src, FftDirection dir, FftNormalization norm,
+                             MutArrayRef<ComplexType> dst) const;
 
-    void exec_rfft(ArrayRef<Real> real_src,
-                   MutArrayRef<ComplexType> half_spectrum_dst,
-                   FftNormalization norm = FftNormalization::Backward) const noexcept;
+    [[nodiscard]] Error exec_rfft(ArrayRef<Real> real_src,
+                                  MutArrayRef<ComplexType> half_spectrum_dst) const {
+        return exec_rfft(real_src, FftNormalization::Backward, half_spectrum_dst);
+    }
+    [[nodiscard]] Error exec_rfft(ArrayRef<Real> real_src, FftNormalization norm,
+                                  MutArrayRef<ComplexType> half_spectrum_dst) const;
 
-    void exec_real_to_complex(ArrayRef<Real> real_src,
-                              MutArrayRef<ComplexType> full_dst,
-                              FftNormalization norm = FftNormalization::Backward) const noexcept;
+    [[nodiscard]] Error exec_real_to_complex(ArrayRef<Real> real_src,
+                                             MutArrayRef<ComplexType> full_dst) const {
+        return exec_real_to_complex(real_src, FftNormalization::Backward, full_dst);
+    }
+    [[nodiscard]] Error exec_real_to_complex(ArrayRef<Real> real_src, FftNormalization norm,
+                                             MutArrayRef<ComplexType> full_dst) const;
 
-    void exec_irfft(ArrayRef<ComplexType> half_spectrum_src,
-                    MutArrayRef<Real> real_dst,
-                    FftNormalization norm = FftNormalization::Backward) const noexcept;
+    [[nodiscard]] Error exec_irfft(ArrayRef<ComplexType> half_spectrum_src,
+                                   MutArrayRef<Real> real_dst) const {
+        return exec_irfft(half_spectrum_src, FftNormalization::Backward, real_dst);
+    }
+    [[nodiscard]] Error exec_irfft(ArrayRef<ComplexType> half_spectrum_src, FftNormalization norm,
+                                   MutArrayRef<Real> real_dst) const;
 
-    void exec_symmetric_ifft(ArrayRef<ComplexType> src,
-                             MutArrayRef<Real> real_dst,
-                             FftNormalization norm = FftNormalization::Backward) const noexcept;
+    [[nodiscard]] Error exec_symmetric_ifft(ArrayRef<ComplexType> src,
+                                            MutArrayRef<Real> real_dst) const {
+        return exec_symmetric_ifft(src, FftNormalization::Backward, real_dst);
+    }
+    [[nodiscard]] Error exec_symmetric_ifft(ArrayRef<ComplexType> src, FftNormalization norm,
+                                            MutArrayRef<Real> real_dst) const;
 
-    // --- 1-D Transforms (Explicit Real-Time Arena Scratch, Zero Allocations) ---
+    // --- 1-D Transforms (Explicit Real-Time Arena Scratch) ---
 
-    void exec_inplace(MutArrayRef<ComplexType> buf,
-                      FftDirection dir,
-                      FftNormalization norm,
-                      Arena& scratch) const noexcept;
+    [[nodiscard]] Error exec_inplace(MutArrayRef<ComplexType> buf, FftDirection dir,
+                                     FftNormalization norm, Arena& scratch) const;
 
-    void exec(ArrayRef<ComplexType> src,
-              MutArrayRef<ComplexType> dst,
-              FftDirection dir,
-              FftNormalization norm,
-              Arena& scratch) const noexcept;
+    [[nodiscard]] Error exec(ArrayRef<ComplexType> src, FftDirection dir, FftNormalization norm,
+                             MutArrayRef<ComplexType> dst, Arena& scratch) const;
 
-    void exec_rfft(ArrayRef<Real> real_src,
-                   MutArrayRef<ComplexType> half_spectrum_dst,
-                   FftNormalization norm,
-                   Arena& scratch) const noexcept;
+    [[nodiscard]] Error exec_rfft(ArrayRef<Real> real_src, FftNormalization norm,
+                                  MutArrayRef<ComplexType> half_spectrum_dst, Arena& scratch) const;
 
-    void exec_real_to_complex(ArrayRef<Real> real_src,
-                              MutArrayRef<ComplexType> full_dst,
-                              FftNormalization norm,
-                              Arena& scratch) const noexcept;
+    [[nodiscard]] Error exec_real_to_complex(ArrayRef<Real> real_src, FftNormalization norm,
+                                             MutArrayRef<ComplexType> full_dst, Arena& scratch) const;
 
-    void exec_irfft(ArrayRef<ComplexType> half_spectrum_src,
-                    MutArrayRef<Real> real_dst,
-                    FftNormalization norm,
-                    Arena& scratch) const noexcept;
+    [[nodiscard]] Error exec_irfft(ArrayRef<ComplexType> half_spectrum_src, FftNormalization norm,
+                                   MutArrayRef<Real> real_dst, Arena& scratch) const;
 
-    void exec_symmetric_ifft(ArrayRef<ComplexType> src,
-                             MutArrayRef<Real> real_dst,
-                             FftNormalization norm,
-                             Arena& scratch) const noexcept;
+    [[nodiscard]] Error exec_symmetric_ifft(ArrayRef<ComplexType> src, FftNormalization norm,
+                                            MutArrayRef<Real> real_dst, Arena& scratch) const;
 
     // --- Batched / Strided Transforms ---
 
-    void exec_batch(ArrayRef<ComplexType> src,
-                    MutArrayRef<ComplexType> dst,
-                    const FftBatchLayout& layout,
-                    FftDirection dir = FftDirection::Forward,
-                    FftNormalization norm = FftNormalization::Backward) const noexcept;
+    [[nodiscard]] Error exec_batch(ArrayRef<ComplexType> src, const FftBatchLayout& layout,
+                                   MutArrayRef<ComplexType> dst) const {
+        return exec_batch(src, layout, FftDirection::Forward, FftNormalization::Backward, dst);
+    }
+    [[nodiscard]] Error exec_batch(ArrayRef<ComplexType> src, const FftBatchLayout& layout,
+                                   FftDirection dir, MutArrayRef<ComplexType> dst) const {
+        return exec_batch(src, layout, dir, FftNormalization::Backward, dst);
+    }
+    [[nodiscard]] Error exec_batch(ArrayRef<ComplexType> src, const FftBatchLayout& layout,
+                                   FftDirection dir, FftNormalization norm,
+                                   MutArrayRef<ComplexType> dst) const;
+    [[nodiscard]] Error exec_batch(ArrayRef<ComplexType> src, const FftBatchLayout& layout,
+                                   FftDirection dir, FftNormalization norm,
+                                   MutArrayRef<ComplexType> dst, Arena& scratch) const;
 
-    void exec_batch(ArrayRef<ComplexType> src,
-                    MutArrayRef<ComplexType> dst,
-                    const FftBatchLayout& layout,
-                    FftDirection dir,
-                    FftNormalization norm,
-                    Arena& scratch) const noexcept;
+    [[nodiscard]] Error exec_batch_real(ArrayRef<Real> src, const FftBatchLayout& layout,
+                                        MutArrayRef<ComplexType> dst) const {
+        return exec_batch_real(src, layout, FftNormalization::Backward, dst);
+    }
+    [[nodiscard]] Error exec_batch_real(ArrayRef<Real> src, const FftBatchLayout& layout,
+                                        FftNormalization norm, MutArrayRef<ComplexType> dst) const;
+    [[nodiscard]] Error exec_batch_real(ArrayRef<Real> src, const FftBatchLayout& layout,
+                                        FftNormalization norm, MutArrayRef<ComplexType> dst,
+                                        Arena& scratch) const;
 
-    void exec_batch_real(ArrayRef<Real> src,
-                         MutArrayRef<ComplexType> dst,
-                         const FftBatchLayout& layout,
-                         FftNormalization norm = FftNormalization::Backward) const noexcept;
+    [[nodiscard]] Error exec_batch_rfft(ArrayRef<Real> src, const FftBatchLayout& layout,
+                                        MutArrayRef<ComplexType> half_dst) const {
+        return exec_batch_rfft(src, layout, FftNormalization::Backward, half_dst);
+    }
+    [[nodiscard]] Error exec_batch_rfft(ArrayRef<Real> src, const FftBatchLayout& layout,
+                                        FftNormalization norm, MutArrayRef<ComplexType> half_dst) const;
+    [[nodiscard]] Error exec_batch_rfft(ArrayRef<Real> src, const FftBatchLayout& layout,
+                                        FftNormalization norm, MutArrayRef<ComplexType> half_dst,
+                                        Arena& scratch) const;
 
-    void exec_batch_real(ArrayRef<Real> src,
-                         MutArrayRef<ComplexType> dst,
-                         const FftBatchLayout& layout,
-                         FftNormalization norm,
-                         Arena& scratch) const noexcept;
+    [[nodiscard]] Error exec_batch_irfft(ArrayRef<ComplexType> half_src, const FftBatchLayout& layout,
+                                         MutArrayRef<Real> dst) const {
+        return exec_batch_irfft(half_src, layout, FftNormalization::Backward, dst);
+    }
+    [[nodiscard]] Error exec_batch_irfft(ArrayRef<ComplexType> half_src, const FftBatchLayout& layout,
+                                         FftNormalization norm, MutArrayRef<Real> dst) const;
+    [[nodiscard]] Error exec_batch_irfft(ArrayRef<ComplexType> half_src, const FftBatchLayout& layout,
+                                         FftNormalization norm, MutArrayRef<Real> dst,
+                                         Arena& scratch) const;
 
-    void exec_batch_rfft(ArrayRef<Real> src,
-                         MutArrayRef<ComplexType> half_dst,
-                         const FftBatchLayout& layout,
-                         FftNormalization norm = FftNormalization::Backward) const noexcept;
-
-    void exec_batch_rfft(ArrayRef<Real> src,
-                         MutArrayRef<ComplexType> half_dst,
-                         const FftBatchLayout& layout,
-                         FftNormalization norm,
-                         Arena& scratch) const noexcept;
-
-    void exec_batch_irfft(ArrayRef<ComplexType> half_src,
-                          MutArrayRef<Real> dst,
-                          const FftBatchLayout& layout,
-                          FftNormalization norm = FftNormalization::Backward) const noexcept;
-
-    void exec_batch_irfft(ArrayRef<ComplexType> half_src,
-                          MutArrayRef<Real> dst,
-                          const FftBatchLayout& layout,
-                          FftNormalization norm,
-                          Arena& scratch) const noexcept;
-
-    void exec_batch_symmetric_ifft(ArrayRef<ComplexType> src,
-                                   MutArrayRef<Real> dst,
-                                   const FftBatchLayout& layout,
-                                   FftNormalization norm = FftNormalization::Backward) const noexcept;
-
-    void exec_batch_symmetric_ifft(ArrayRef<ComplexType> src,
-                                   MutArrayRef<Real> dst,
-                                   const FftBatchLayout& layout,
-                                   FftNormalization norm,
-                                   Arena& scratch) const noexcept;
+    [[nodiscard]] Error exec_batch_symmetric_ifft(ArrayRef<ComplexType> src, const FftBatchLayout& layout,
+                                                  MutArrayRef<Real> dst) const {
+        return exec_batch_symmetric_ifft(src, layout, FftNormalization::Backward, dst);
+    }
+    [[nodiscard]] Error exec_batch_symmetric_ifft(ArrayRef<ComplexType> src, const FftBatchLayout& layout,
+                                                  FftNormalization norm, MutArrayRef<Real> dst) const;
+    [[nodiscard]] Error exec_batch_symmetric_ifft(ArrayRef<ComplexType> src, const FftBatchLayout& layout,
+                                                  FftNormalization norm, MutArrayRef<Real> dst,
+                                                  Arena& scratch) const;
 
 private:
     struct Impl;
@@ -425,167 +437,485 @@ static_assert(IsNothrowMoveConstructible<FftPlan1DF32> && IsNothrowDestructible<
 // High-Level Stateless / Bounded-LRU Thread-Cached 1-D Transforms (f64 & f32)
 // ============================================================================
 
-void fft_1d_inplace(MutArrayRef<c64> buf, FftNormalization norm = FftNormalization::Backward) noexcept;
-void ifft_1d_inplace(MutArrayRef<c64> buf, FftNormalization norm = FftNormalization::Backward) noexcept;
+[[nodiscard]] Error fft_1d_inplace(MutArrayRef<c64> buf,
+                                   FftNormalization norm = FftNormalization::Backward,
+                                   Allocator* alloc = nullptr);
+[[nodiscard]] Error ifft_1d_inplace(MutArrayRef<c64> buf,
+                                    FftNormalization norm = FftNormalization::Backward,
+                                    Allocator* alloc = nullptr);
 
-void fft_1d(ArrayRef<c64> src, MutArrayRef<c64> dst,
-            FftNormalization norm = FftNormalization::Backward) noexcept;
-void ifft_1d(ArrayRef<c64> src, MutArrayRef<c64> dst,
-             FftNormalization norm = FftNormalization::Backward) noexcept;
-
-void fft_1d_real(ArrayRef<f64> src, MutArrayRef<c64> dst,
-                 FftNormalization norm = FftNormalization::Backward) noexcept;
-void rfft_1d(ArrayRef<f64> src, MutArrayRef<c64> half_dst,
-             FftNormalization norm = FftNormalization::Backward) noexcept;
-void irfft_1d(ArrayRef<c64> half_src, MutArrayRef<f64> dst, usize n,
-              FftNormalization norm = FftNormalization::Backward) noexcept;
-inline void irfft_1d(ArrayRef<c64> half_src, MutArrayRef<f64> dst,
-                     FftNormalization norm = FftNormalization::Backward) noexcept {
-    irfft_1d(half_src, dst, dst.size(), norm);
+[[nodiscard]] Error fft_1d(ArrayRef<c64> src, FftNormalization norm, MutArrayRef<c64> dst,
+                           Allocator* alloc = nullptr);
+[[nodiscard]] inline Error fft_1d(ArrayRef<c64> src, MutArrayRef<c64> dst,
+                                  Allocator* alloc = nullptr) {
+    return fft_1d(src, FftNormalization::Backward, dst, alloc);
 }
-void ifft_1d_symmetric(ArrayRef<c64> src, MutArrayRef<f64> dst,
-                       FftNormalization norm = FftNormalization::Backward) noexcept;
 
-void fft_1d_inplace(MutArrayRef<c32> buf, FftNormalization norm = FftNormalization::Backward) noexcept;
-void ifft_1d_inplace(MutArrayRef<c32> buf, FftNormalization norm = FftNormalization::Backward) noexcept;
-
-void fft_1d(ArrayRef<c32> src, MutArrayRef<c32> dst,
-            FftNormalization norm = FftNormalization::Backward) noexcept;
-void ifft_1d(ArrayRef<c32> src, MutArrayRef<c32> dst,
-             FftNormalization norm = FftNormalization::Backward) noexcept;
-
-void fft_1d_real(ArrayRef<f32> src, MutArrayRef<c32> dst,
-                 FftNormalization norm = FftNormalization::Backward) noexcept;
-void rfft_1d(ArrayRef<f32> src, MutArrayRef<c32> half_dst,
-             FftNormalization norm = FftNormalization::Backward) noexcept;
-void irfft_1d(ArrayRef<c32> half_src, MutArrayRef<f32> dst, usize n,
-              FftNormalization norm = FftNormalization::Backward) noexcept;
-inline void irfft_1d(ArrayRef<c32> half_src, MutArrayRef<f32> dst,
-                     FftNormalization norm = FftNormalization::Backward) noexcept {
-    irfft_1d(half_src, dst, dst.size(), norm);
+[[nodiscard]] Error ifft_1d(ArrayRef<c64> src, FftNormalization norm, MutArrayRef<c64> dst,
+                            Allocator* alloc = nullptr);
+[[nodiscard]] inline Error ifft_1d(ArrayRef<c64> src, MutArrayRef<c64> dst,
+                                   Allocator* alloc = nullptr) {
+    return ifft_1d(src, FftNormalization::Backward, dst, alloc);
 }
-void ifft_1d_symmetric(ArrayRef<c32> src, MutArrayRef<f32> dst,
-                       FftNormalization norm = FftNormalization::Backward) noexcept;
+
+[[nodiscard]] Error fft_1d_real(ArrayRef<f64> src, FftNormalization norm, MutArrayRef<c64> dst,
+                                Allocator* alloc = nullptr);
+[[nodiscard]] inline Error fft_1d_real(ArrayRef<f64> src, MutArrayRef<c64> dst,
+                                       Allocator* alloc = nullptr) {
+    return fft_1d_real(src, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] Error rfft_1d(ArrayRef<f64> src, FftNormalization norm, MutArrayRef<c64> half_dst,
+                            Allocator* alloc = nullptr);
+[[nodiscard]] inline Error rfft_1d(ArrayRef<f64> src, MutArrayRef<c64> half_dst,
+                                   Allocator* alloc = nullptr) {
+    return rfft_1d(src, FftNormalization::Backward, half_dst, alloc);
+}
+
+[[nodiscard]] Error irfft_1d(ArrayRef<c64> half_src, usize n, FftNormalization norm,
+                             MutArrayRef<f64> dst, Allocator* alloc = nullptr);
+[[nodiscard]] inline Error irfft_1d(ArrayRef<c64> half_src, usize n, MutArrayRef<f64> dst,
+                                    Allocator* alloc = nullptr) {
+    return irfft_1d(half_src, n, FftNormalization::Backward, dst, alloc);
+}
+[[nodiscard]] inline Error irfft_1d(ArrayRef<c64> half_src, FftNormalization norm,
+                                    MutArrayRef<f64> dst, Allocator* alloc = nullptr) {
+    return irfft_1d(half_src, dst.size(), norm, dst, alloc);
+}
+[[nodiscard]] inline Error irfft_1d(ArrayRef<c64> half_src, MutArrayRef<f64> dst,
+                                    Allocator* alloc = nullptr) {
+    return irfft_1d(half_src, dst.size(), FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] Error ifft_1d_symmetric(ArrayRef<c64> src, FftNormalization norm,
+                                      MutArrayRef<f64> dst, Allocator* alloc = nullptr);
+[[nodiscard]] inline Error ifft_1d_symmetric(ArrayRef<c64> src, MutArrayRef<f64> dst,
+                                             Allocator* alloc = nullptr) {
+    return ifft_1d_symmetric(src, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] Error fft_1d_inplace(MutArrayRef<c32> buf,
+                                   FftNormalization norm = FftNormalization::Backward,
+                                   Allocator* alloc = nullptr);
+[[nodiscard]] Error ifft_1d_inplace(MutArrayRef<c32> buf,
+                                    FftNormalization norm = FftNormalization::Backward,
+                                    Allocator* alloc = nullptr);
+
+[[nodiscard]] Error fft_1d(ArrayRef<c32> src, FftNormalization norm, MutArrayRef<c32> dst,
+                           Allocator* alloc = nullptr);
+[[nodiscard]] inline Error fft_1d(ArrayRef<c32> src, MutArrayRef<c32> dst,
+                                  Allocator* alloc = nullptr) {
+    return fft_1d(src, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] Error ifft_1d(ArrayRef<c32> src, FftNormalization norm, MutArrayRef<c32> dst,
+                            Allocator* alloc = nullptr);
+[[nodiscard]] inline Error ifft_1d(ArrayRef<c32> src, MutArrayRef<c32> dst,
+                                   Allocator* alloc = nullptr) {
+    return ifft_1d(src, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] Error fft_1d_real(ArrayRef<f32> src, FftNormalization norm, MutArrayRef<c32> dst,
+                                Allocator* alloc = nullptr);
+[[nodiscard]] inline Error fft_1d_real(ArrayRef<f32> src, MutArrayRef<c32> dst,
+                                       Allocator* alloc = nullptr) {
+    return fft_1d_real(src, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] Error rfft_1d(ArrayRef<f32> src, FftNormalization norm, MutArrayRef<c32> half_dst,
+                            Allocator* alloc = nullptr);
+[[nodiscard]] inline Error rfft_1d(ArrayRef<f32> src, MutArrayRef<c32> half_dst,
+                                   Allocator* alloc = nullptr) {
+    return rfft_1d(src, FftNormalization::Backward, half_dst, alloc);
+}
+
+[[nodiscard]] Error irfft_1d(ArrayRef<c32> half_src, usize n, FftNormalization norm,
+                             MutArrayRef<f32> dst, Allocator* alloc = nullptr);
+[[nodiscard]] inline Error irfft_1d(ArrayRef<c32> half_src, usize n, MutArrayRef<f32> dst,
+                                    Allocator* alloc = nullptr) {
+    return irfft_1d(half_src, n, FftNormalization::Backward, dst, alloc);
+}
+[[nodiscard]] inline Error irfft_1d(ArrayRef<c32> half_src, FftNormalization norm,
+                                    MutArrayRef<f32> dst, Allocator* alloc = nullptr) {
+    return irfft_1d(half_src, dst.size(), norm, dst, alloc);
+}
+[[nodiscard]] inline Error irfft_1d(ArrayRef<c32> half_src, MutArrayRef<f32> dst,
+                                    Allocator* alloc = nullptr) {
+    return irfft_1d(half_src, dst.size(), FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] Error ifft_1d_symmetric(ArrayRef<c32> src, FftNormalization norm,
+                                      MutArrayRef<f32> dst, Allocator* alloc = nullptr);
+[[nodiscard]] inline Error ifft_1d_symmetric(ArrayRef<c32> src, MutArrayRef<f32> dst,
+                                             Allocator* alloc = nullptr) {
+    return ifft_1d_symmetric(src, FftNormalization::Backward, dst, alloc);
+}
 
 // ============================================================================
 // High-Level Batched / Strided Multi-Dimensional Transforms (f64 & f32)
 // ============================================================================
 
-void fft_batch(ArrayRef<c64> src, MutArrayRef<c64> dst, const FftBatchLayout& layout,
-               FftDirection dir = FftDirection::Forward,
-               FftNormalization norm = FftNormalization::Backward) noexcept;
-inline void ifft_batch(ArrayRef<c64> src, MutArrayRef<c64> dst, const FftBatchLayout& layout,
-                       FftNormalization norm = FftNormalization::Backward) noexcept {
-    fft_batch(src, dst, layout, FftDirection::Inverse, norm);
+[[nodiscard]] Error fft_batch(ArrayRef<c64> src, const FftBatchLayout& layout,
+                              FftDirection dir, FftNormalization norm, MutArrayRef<c64> dst,
+                              Allocator* alloc = nullptr);
+[[nodiscard]] inline Error fft_batch(ArrayRef<c64> src, const FftBatchLayout& layout,
+                                     FftDirection dir, MutArrayRef<c64> dst,
+                                     Allocator* alloc = nullptr) {
+    return fft_batch(src, layout, dir, FftNormalization::Backward, dst, alloc);
+}
+[[nodiscard]] inline Error fft_batch(ArrayRef<c64> src, const FftBatchLayout& layout,
+                                     MutArrayRef<c64> dst, Allocator* alloc = nullptr) {
+    return fft_batch(src, layout, FftDirection::Forward, FftNormalization::Backward, dst, alloc);
 }
 
-void fft_batch_real(ArrayRef<f64> src, MutArrayRef<c64> dst, const FftBatchLayout& layout,
-                    FftNormalization norm = FftNormalization::Backward) noexcept;
-void rfft_batch(ArrayRef<f64> src, MutArrayRef<c64> half_dst, const FftBatchLayout& layout,
-                FftNormalization norm = FftNormalization::Backward) noexcept;
-void irfft_batch(ArrayRef<c64> half_src, MutArrayRef<f64> dst, const FftBatchLayout& layout,
-                 FftNormalization norm = FftNormalization::Backward) noexcept;
-void ifft_batch_symmetric(ArrayRef<c64> src, MutArrayRef<f64> dst, const FftBatchLayout& layout,
-                          FftNormalization norm = FftNormalization::Backward) noexcept;
-
-void fft_batch(ArrayRef<c32> src, MutArrayRef<c32> dst, const FftBatchLayout& layout,
-               FftDirection dir = FftDirection::Forward,
-               FftNormalization norm = FftNormalization::Backward) noexcept;
-inline void ifft_batch(ArrayRef<c32> src, MutArrayRef<c32> dst, const FftBatchLayout& layout,
-                       FftNormalization norm = FftNormalization::Backward) noexcept {
-    fft_batch(src, dst, layout, FftDirection::Inverse, norm);
+[[nodiscard]] inline Error ifft_batch(ArrayRef<c64> src, const FftBatchLayout& layout,
+                                      FftNormalization norm, MutArrayRef<c64> dst,
+                                      Allocator* alloc = nullptr) {
+    return fft_batch(src, layout, FftDirection::Inverse, norm, dst, alloc);
+}
+[[nodiscard]] inline Error ifft_batch(ArrayRef<c64> src, const FftBatchLayout& layout,
+                                      MutArrayRef<c64> dst, Allocator* alloc = nullptr) {
+    return fft_batch(src, layout, FftDirection::Inverse, FftNormalization::Backward, dst, alloc);
 }
 
-void fft_batch_real(ArrayRef<f32> src, MutArrayRef<c32> dst, const FftBatchLayout& layout,
-                    FftNormalization norm = FftNormalization::Backward) noexcept;
-void rfft_batch(ArrayRef<f32> src, MutArrayRef<c32> half_dst, const FftBatchLayout& layout,
-                FftNormalization norm = FftNormalization::Backward) noexcept;
-void irfft_batch(ArrayRef<c32> half_src, MutArrayRef<f32> dst, const FftBatchLayout& layout,
-                 FftNormalization norm = FftNormalization::Backward) noexcept;
-void ifft_batch_symmetric(ArrayRef<c32> src, MutArrayRef<f32> dst, const FftBatchLayout& layout,
-                          FftNormalization norm = FftNormalization::Backward) noexcept;
+[[nodiscard]] Error fft_batch_real(ArrayRef<f64> src, const FftBatchLayout& layout,
+                                   FftNormalization norm, MutArrayRef<c64> dst,
+                                   Allocator* alloc = nullptr);
+[[nodiscard]] inline Error fft_batch_real(ArrayRef<f64> src, const FftBatchLayout& layout,
+                                          MutArrayRef<c64> dst, Allocator* alloc = nullptr) {
+    return fft_batch_real(src, layout, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] Error rfft_batch(ArrayRef<f64> src, const FftBatchLayout& layout,
+                               FftNormalization norm, MutArrayRef<c64> half_dst,
+                               Allocator* alloc = nullptr);
+[[nodiscard]] inline Error rfft_batch(ArrayRef<f64> src, const FftBatchLayout& layout,
+                                      MutArrayRef<c64> half_dst, Allocator* alloc = nullptr) {
+    return rfft_batch(src, layout, FftNormalization::Backward, half_dst, alloc);
+}
+
+[[nodiscard]] Error irfft_batch(ArrayRef<c64> half_src, const FftBatchLayout& layout,
+                                FftNormalization norm, MutArrayRef<f64> dst,
+                                Allocator* alloc = nullptr);
+[[nodiscard]] inline Error irfft_batch(ArrayRef<c64> half_src, const FftBatchLayout& layout,
+                                       MutArrayRef<f64> dst, Allocator* alloc = nullptr) {
+    return irfft_batch(half_src, layout, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] Error ifft_batch_symmetric(ArrayRef<c64> src, const FftBatchLayout& layout,
+                                         FftNormalization norm, MutArrayRef<f64> dst,
+                                         Allocator* alloc = nullptr);
+[[nodiscard]] inline Error ifft_batch_symmetric(ArrayRef<c64> src, const FftBatchLayout& layout,
+                                                MutArrayRef<f64> dst, Allocator* alloc = nullptr) {
+    return ifft_batch_symmetric(src, layout, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] Error fft_batch(ArrayRef<c32> src, const FftBatchLayout& layout,
+                              FftDirection dir, FftNormalization norm, MutArrayRef<c32> dst,
+                              Allocator* alloc = nullptr);
+[[nodiscard]] inline Error fft_batch(ArrayRef<c32> src, const FftBatchLayout& layout,
+                                     FftDirection dir, MutArrayRef<c32> dst,
+                                     Allocator* alloc = nullptr) {
+    return fft_batch(src, layout, dir, FftNormalization::Backward, dst, alloc);
+}
+[[nodiscard]] inline Error fft_batch(ArrayRef<c32> src, const FftBatchLayout& layout,
+                                     MutArrayRef<c32> dst, Allocator* alloc = nullptr) {
+    return fft_batch(src, layout, FftDirection::Forward, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] inline Error ifft_batch(ArrayRef<c32> src, const FftBatchLayout& layout,
+                                      FftNormalization norm, MutArrayRef<c32> dst,
+                                      Allocator* alloc = nullptr) {
+    return fft_batch(src, layout, FftDirection::Inverse, norm, dst, alloc);
+}
+[[nodiscard]] inline Error ifft_batch(ArrayRef<c32> src, const FftBatchLayout& layout,
+                                      MutArrayRef<c32> dst, Allocator* alloc = nullptr) {
+    return fft_batch(src, layout, FftDirection::Inverse, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] Error fft_batch_real(ArrayRef<f32> src, const FftBatchLayout& layout,
+                                   FftNormalization norm, MutArrayRef<c32> dst,
+                                   Allocator* alloc = nullptr);
+[[nodiscard]] inline Error fft_batch_real(ArrayRef<f32> src, const FftBatchLayout& layout,
+                                          MutArrayRef<c32> dst, Allocator* alloc = nullptr) {
+    return fft_batch_real(src, layout, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] Error rfft_batch(ArrayRef<f32> src, const FftBatchLayout& layout,
+                               FftNormalization norm, MutArrayRef<c32> half_dst,
+                               Allocator* alloc = nullptr);
+[[nodiscard]] inline Error rfft_batch(ArrayRef<f32> src, const FftBatchLayout& layout,
+                                      MutArrayRef<c32> half_dst, Allocator* alloc = nullptr) {
+    return rfft_batch(src, layout, FftNormalization::Backward, half_dst, alloc);
+}
+
+[[nodiscard]] Error irfft_batch(ArrayRef<c32> half_src, const FftBatchLayout& layout,
+                                FftNormalization norm, MutArrayRef<f32> dst,
+                                Allocator* alloc = nullptr);
+[[nodiscard]] inline Error irfft_batch(ArrayRef<c32> half_src, const FftBatchLayout& layout,
+                                       MutArrayRef<f32> dst, Allocator* alloc = nullptr) {
+    return irfft_batch(half_src, layout, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] Error ifft_batch_symmetric(ArrayRef<c32> src, const FftBatchLayout& layout,
+                                         FftNormalization norm, MutArrayRef<f32> dst,
+                                         Allocator* alloc = nullptr);
+[[nodiscard]] inline Error ifft_batch_symmetric(ArrayRef<c32> src, const FftBatchLayout& layout,
+                                                MutArrayRef<f32> dst, Allocator* alloc = nullptr) {
+    return ifft_batch_symmetric(src, layout, FftNormalization::Backward, dst, alloc);
+}
 
 // ============================================================================
-// High-Level 2-D Transforms (Explicit FftStorageOrder, f64 & f32)
+// High-Level 2-D Transforms (Column-Major MatRef & Row-Major RowMatRef)
 // ============================================================================
 
-void fft_2d(ArrayRef<c64> src, MutArrayRef<c64> dst, usize rows, usize cols,
-            FftStorageOrder order,
-            FftDirection dir = FftDirection::Forward,
-            FftNormalization norm = FftNormalization::Backward) noexcept;
-void fft_2d(ArrayRef<c64> src, MutArrayRef<c64> dst, usize rows, usize cols,
-            FftStorageOrder order, FftDirection dir, FftNormalization norm, Arena& scratch) noexcept;
-
-inline void ifft_2d(ArrayRef<c64> src, MutArrayRef<c64> dst, usize rows, usize cols,
-                    FftStorageOrder order,
-                    FftNormalization norm = FftNormalization::Backward) noexcept {
-    fft_2d(src, dst, rows, cols, order, FftDirection::Inverse, norm);
+// --- Column-Major (`MatRef` / `MutMatRef`) f64 ---
+[[nodiscard]] Error fft_2d(MatRef<c64> src, FftDirection dir, FftNormalization norm,
+                           MutMatRef<c64> dst, Allocator* alloc = nullptr);
+[[nodiscard]] Error fft_2d(MatRef<c64> src, FftDirection dir, FftNormalization norm,
+                           MutMatRef<c64> dst, Arena& scratch);
+[[nodiscard]] inline Error fft_2d(MatRef<c64> src, FftDirection dir, MutMatRef<c64> dst,
+                                  Allocator* alloc = nullptr) {
+    return fft_2d(src, dir, FftNormalization::Backward, dst, alloc);
 }
-inline void ifft_2d(ArrayRef<c64> src, MutArrayRef<c64> dst, usize rows, usize cols,
-                    FftStorageOrder order, FftNormalization norm, Arena& scratch) noexcept {
-    fft_2d(src, dst, rows, cols, order, FftDirection::Inverse, norm, scratch);
-}
-inline void fft_2d_inplace(MutArrayRef<c64> buf, usize rows, usize cols,
-                           FftStorageOrder order,
-                           FftNormalization norm = FftNormalization::Backward) noexcept {
-    fft_2d(buf, buf, rows, cols, order, FftDirection::Forward, norm);
-}
-inline void ifft_2d_inplace(MutArrayRef<c64> buf, usize rows, usize cols,
-                            FftStorageOrder order,
-                            FftNormalization norm = FftNormalization::Backward) noexcept {
-    fft_2d(buf, buf, rows, cols, order, FftDirection::Inverse, norm);
+[[nodiscard]] inline Error fft_2d(MatRef<c64> src, MutMatRef<c64> dst,
+                                  Allocator* alloc = nullptr) {
+    return fft_2d(src, FftDirection::Forward, FftNormalization::Backward, dst, alloc);
 }
 
-void rfft_2d(ArrayRef<f64> src, MutArrayRef<c64> half_dst, usize rows, usize cols,
-             FftStorageOrder order,
-             FftNormalization norm = FftNormalization::Backward) noexcept;
-void rfft_2d(ArrayRef<f64> src, MutArrayRef<c64> half_dst, usize rows, usize cols,
-             FftStorageOrder order, FftNormalization norm, Arena& scratch) noexcept;
-
-void irfft_2d(ArrayRef<c64> half_src, MutArrayRef<f64> dst, usize rows, usize cols,
-              FftStorageOrder order,
-              FftNormalization norm = FftNormalization::Backward) noexcept;
-void irfft_2d(ArrayRef<c64> half_src, MutArrayRef<f64> dst, usize rows, usize cols,
-              FftStorageOrder order, FftNormalization norm, Arena& scratch) noexcept;
-
-void fft_2d(ArrayRef<c32> src, MutArrayRef<c32> dst, usize rows, usize cols,
-            FftStorageOrder order,
-            FftDirection dir = FftDirection::Forward,
-            FftNormalization norm = FftNormalization::Backward) noexcept;
-void fft_2d(ArrayRef<c32> src, MutArrayRef<c32> dst, usize rows, usize cols,
-            FftStorageOrder order, FftDirection dir, FftNormalization norm, Arena& scratch) noexcept;
-
-inline void ifft_2d(ArrayRef<c32> src, MutArrayRef<c32> dst, usize rows, usize cols,
-                    FftStorageOrder order,
-                    FftNormalization norm = FftNormalization::Backward) noexcept {
-    fft_2d(src, dst, rows, cols, order, FftDirection::Inverse, norm);
+[[nodiscard]] inline Error ifft_2d(MatRef<c64> src, FftNormalization norm, MutMatRef<c64> dst,
+                                   Allocator* alloc = nullptr) {
+    return fft_2d(src, FftDirection::Inverse, norm, dst, alloc);
 }
-inline void ifft_2d(ArrayRef<c32> src, MutArrayRef<c32> dst, usize rows, usize cols,
-                    FftStorageOrder order, FftNormalization norm, Arena& scratch) noexcept {
-    fft_2d(src, dst, rows, cols, order, FftDirection::Inverse, norm, scratch);
+[[nodiscard]] inline Error ifft_2d(MatRef<c64> src, FftNormalization norm, MutMatRef<c64> dst,
+                                   Arena& scratch) {
+    return fft_2d(src, FftDirection::Inverse, norm, dst, scratch);
 }
-inline void fft_2d_inplace(MutArrayRef<c32> buf, usize rows, usize cols,
-                           FftStorageOrder order,
-                           FftNormalization norm = FftNormalization::Backward) noexcept {
-    fft_2d(buf, buf, rows, cols, order, FftDirection::Forward, norm);
-}
-inline void ifft_2d_inplace(MutArrayRef<c32> buf, usize rows, usize cols,
-                            FftStorageOrder order,
-                            FftNormalization norm = FftNormalization::Backward) noexcept {
-    fft_2d(buf, buf, rows, cols, order, FftDirection::Inverse, norm);
+[[nodiscard]] inline Error ifft_2d(MatRef<c64> src, MutMatRef<c64> dst,
+                                   Allocator* alloc = nullptr) {
+    return fft_2d(src, FftDirection::Inverse, FftNormalization::Backward, dst, alloc);
 }
 
-void rfft_2d(ArrayRef<f32> src, MutArrayRef<c32> half_dst, usize rows, usize cols,
-             FftStorageOrder order,
-             FftNormalization norm = FftNormalization::Backward) noexcept;
-void rfft_2d(ArrayRef<f32> src, MutArrayRef<c32> half_dst, usize rows, usize cols,
-             FftStorageOrder order, FftNormalization norm, Arena& scratch) noexcept;
+[[nodiscard]] inline Error fft_2d_inplace(MutMatRef<c64> buf,
+                                          FftNormalization norm = FftNormalization::Backward,
+                                          Allocator* alloc = nullptr) {
+    return fft_2d(buf.as_ref(), FftDirection::Forward, norm, buf, alloc);
+}
+[[nodiscard]] inline Error fft_2d_inplace(MutMatRef<c64> buf, FftNormalization norm, Arena& scratch) {
+    return fft_2d(buf.as_ref(), FftDirection::Forward, norm, buf, scratch);
+}
+[[nodiscard]] inline Error ifft_2d_inplace(MutMatRef<c64> buf,
+                                           FftNormalization norm = FftNormalization::Backward,
+                                           Allocator* alloc = nullptr) {
+    return fft_2d(buf.as_ref(), FftDirection::Inverse, norm, buf, alloc);
+}
+[[nodiscard]] inline Error ifft_2d_inplace(MutMatRef<c64> buf, FftNormalization norm, Arena& scratch) {
+    return fft_2d(buf.as_ref(), FftDirection::Inverse, norm, buf, scratch);
+}
 
-void irfft_2d(ArrayRef<c32> half_src, MutArrayRef<f32> dst, usize rows, usize cols,
-              FftStorageOrder order,
-              FftNormalization norm = FftNormalization::Backward) noexcept;
-void irfft_2d(ArrayRef<c32> half_src, MutArrayRef<f32> dst, usize rows, usize cols,
-              FftStorageOrder order, FftNormalization norm, Arena& scratch) noexcept;
+[[nodiscard]] Error rfft_2d(MatRef<f64> src, FftNormalization norm, MutMatRef<c64> half_dst,
+                            Allocator* alloc = nullptr);
+[[nodiscard]] Error rfft_2d(MatRef<f64> src, FftNormalization norm, MutMatRef<c64> half_dst,
+                            Arena& scratch);
+[[nodiscard]] inline Error rfft_2d(MatRef<f64> src, MutMatRef<c64> half_dst,
+                                   Allocator* alloc = nullptr) {
+    return rfft_2d(src, FftNormalization::Backward, half_dst, alloc);
+}
+
+[[nodiscard]] Error irfft_2d(MatRef<c64> half_src, FftNormalization norm, MutMatRef<f64> dst,
+                             Allocator* alloc = nullptr);
+[[nodiscard]] Error irfft_2d(MatRef<c64> half_src, FftNormalization norm, MutMatRef<f64> dst,
+                             Arena& scratch);
+[[nodiscard]] inline Error irfft_2d(MatRef<c64> half_src, MutMatRef<f64> dst,
+                                    Allocator* alloc = nullptr) {
+    return irfft_2d(half_src, FftNormalization::Backward, dst, alloc);
+}
+
+// --- Row-Major (`RowMatRef` / `MutRowMatRef`) f64 ---
+[[nodiscard]] Error fft_2d(RowMatRef<c64> src, FftDirection dir, FftNormalization norm,
+                           MutRowMatRef<c64> dst, Allocator* alloc = nullptr);
+[[nodiscard]] Error fft_2d(RowMatRef<c64> src, FftDirection dir, FftNormalization norm,
+                           MutRowMatRef<c64> dst, Arena& scratch);
+[[nodiscard]] inline Error fft_2d(RowMatRef<c64> src, FftDirection dir, MutRowMatRef<c64> dst,
+                                  Allocator* alloc = nullptr) {
+    return fft_2d(src, dir, FftNormalization::Backward, dst, alloc);
+}
+[[nodiscard]] inline Error fft_2d(RowMatRef<c64> src, MutRowMatRef<c64> dst,
+                                  Allocator* alloc = nullptr) {
+    return fft_2d(src, FftDirection::Forward, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] inline Error ifft_2d(RowMatRef<c64> src, FftNormalization norm, MutRowMatRef<c64> dst,
+                                   Allocator* alloc = nullptr) {
+    return fft_2d(src, FftDirection::Inverse, norm, dst, alloc);
+}
+[[nodiscard]] inline Error ifft_2d(RowMatRef<c64> src, FftNormalization norm, MutRowMatRef<c64> dst,
+                                   Arena& scratch) {
+    return fft_2d(src, FftDirection::Inverse, norm, dst, scratch);
+}
+[[nodiscard]] inline Error ifft_2d(RowMatRef<c64> src, MutRowMatRef<c64> dst,
+                                   Allocator* alloc = nullptr) {
+    return fft_2d(src, FftDirection::Inverse, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] inline Error fft_2d_inplace(MutRowMatRef<c64> buf,
+                                          FftNormalization norm = FftNormalization::Backward,
+                                          Allocator* alloc = nullptr) {
+    return fft_2d(buf.as_ref(), FftDirection::Forward, norm, buf, alloc);
+}
+[[nodiscard]] inline Error fft_2d_inplace(MutRowMatRef<c64> buf, FftNormalization norm, Arena& scratch) {
+    return fft_2d(buf.as_ref(), FftDirection::Forward, norm, buf, scratch);
+}
+[[nodiscard]] inline Error ifft_2d_inplace(MutRowMatRef<c64> buf,
+                                           FftNormalization norm = FftNormalization::Backward,
+                                           Allocator* alloc = nullptr) {
+    return fft_2d(buf.as_ref(), FftDirection::Inverse, norm, buf, alloc);
+}
+[[nodiscard]] inline Error ifft_2d_inplace(MutRowMatRef<c64> buf, FftNormalization norm, Arena& scratch) {
+    return fft_2d(buf.as_ref(), FftDirection::Inverse, norm, buf, scratch);
+}
+
+[[nodiscard]] Error rfft_2d(RowMatRef<f64> src, FftNormalization norm, MutRowMatRef<c64> half_dst,
+                            Allocator* alloc = nullptr);
+[[nodiscard]] Error rfft_2d(RowMatRef<f64> src, FftNormalization norm, MutRowMatRef<c64> half_dst,
+                            Arena& scratch);
+[[nodiscard]] inline Error rfft_2d(RowMatRef<f64> src, MutRowMatRef<c64> half_dst,
+                                   Allocator* alloc = nullptr) {
+    return rfft_2d(src, FftNormalization::Backward, half_dst, alloc);
+}
+
+[[nodiscard]] Error irfft_2d(RowMatRef<c64> half_src, FftNormalization norm, MutRowMatRef<f64> dst,
+                             Allocator* alloc = nullptr);
+[[nodiscard]] Error irfft_2d(RowMatRef<c64> half_src, FftNormalization norm, MutRowMatRef<f64> dst,
+                             Arena& scratch);
+[[nodiscard]] inline Error irfft_2d(RowMatRef<c64> half_src, MutRowMatRef<f64> dst,
+                                    Allocator* alloc = nullptr) {
+    return irfft_2d(half_src, FftNormalization::Backward, dst, alloc);
+}
+
+// --- Column-Major (`MatRef` / `MutMatRef`) f32 ---
+[[nodiscard]] Error fft_2d(MatRef<c32> src, FftDirection dir, FftNormalization norm,
+                           MutMatRef<c32> dst, Allocator* alloc = nullptr);
+[[nodiscard]] Error fft_2d(MatRef<c32> src, FftDirection dir, FftNormalization norm,
+                           MutMatRef<c32> dst, Arena& scratch);
+[[nodiscard]] inline Error fft_2d(MatRef<c32> src, FftDirection dir, MutMatRef<c32> dst,
+                                  Allocator* alloc = nullptr) {
+    return fft_2d(src, dir, FftNormalization::Backward, dst, alloc);
+}
+[[nodiscard]] inline Error fft_2d(MatRef<c32> src, MutMatRef<c32> dst,
+                                  Allocator* alloc = nullptr) {
+    return fft_2d(src, FftDirection::Forward, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] inline Error ifft_2d(MatRef<c32> src, FftNormalization norm, MutMatRef<c32> dst,
+                                   Allocator* alloc = nullptr) {
+    return fft_2d(src, FftDirection::Inverse, norm, dst, alloc);
+}
+[[nodiscard]] inline Error ifft_2d(MatRef<c32> src, FftNormalization norm, MutMatRef<c32> dst,
+                                   Arena& scratch) {
+    return fft_2d(src, FftDirection::Inverse, norm, dst, scratch);
+}
+[[nodiscard]] inline Error ifft_2d(MatRef<c32> src, MutMatRef<c32> dst,
+                                   Allocator* alloc = nullptr) {
+    return fft_2d(src, FftDirection::Inverse, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] inline Error fft_2d_inplace(MutMatRef<c32> buf,
+                                          FftNormalization norm = FftNormalization::Backward,
+                                          Allocator* alloc = nullptr) {
+    return fft_2d(buf.as_ref(), FftDirection::Forward, norm, buf, alloc);
+}
+[[nodiscard]] inline Error fft_2d_inplace(MutMatRef<c32> buf, FftNormalization norm, Arena& scratch) {
+    return fft_2d(buf.as_ref(), FftDirection::Forward, norm, buf, scratch);
+}
+[[nodiscard]] inline Error ifft_2d_inplace(MutMatRef<c32> buf,
+                                           FftNormalization norm = FftNormalization::Backward,
+                                           Allocator* alloc = nullptr) {
+    return fft_2d(buf.as_ref(), FftDirection::Inverse, norm, buf, alloc);
+}
+[[nodiscard]] inline Error ifft_2d_inplace(MutMatRef<c32> buf, FftNormalization norm, Arena& scratch) {
+    return fft_2d(buf.as_ref(), FftDirection::Inverse, norm, buf, scratch);
+}
+
+[[nodiscard]] Error rfft_2d(MatRef<f32> src, FftNormalization norm, MutMatRef<c32> half_dst,
+                            Allocator* alloc = nullptr);
+[[nodiscard]] Error rfft_2d(MatRef<f32> src, FftNormalization norm, MutMatRef<c32> half_dst,
+                            Arena& scratch);
+[[nodiscard]] inline Error rfft_2d(MatRef<f32> src, MutMatRef<c32> half_dst,
+                                   Allocator* alloc = nullptr) {
+    return rfft_2d(src, FftNormalization::Backward, half_dst, alloc);
+}
+
+[[nodiscard]] Error irfft_2d(MatRef<c32> half_src, FftNormalization norm, MutMatRef<f32> dst,
+                             Allocator* alloc = nullptr);
+[[nodiscard]] Error irfft_2d(MatRef<c32> half_src, FftNormalization norm, MutMatRef<f32> dst,
+                             Arena& scratch);
+[[nodiscard]] inline Error irfft_2d(MatRef<c32> half_src, MutMatRef<f32> dst,
+                                    Allocator* alloc = nullptr) {
+    return irfft_2d(half_src, FftNormalization::Backward, dst, alloc);
+}
+
+// --- Row-Major (`RowMatRef` / `MutRowMatRef`) f32 ---
+[[nodiscard]] Error fft_2d(RowMatRef<c32> src, FftDirection dir, FftNormalization norm,
+                           MutRowMatRef<c32> dst, Allocator* alloc = nullptr);
+[[nodiscard]] Error fft_2d(RowMatRef<c32> src, FftDirection dir, FftNormalization norm,
+                           MutRowMatRef<c32> dst, Arena& scratch);
+[[nodiscard]] inline Error fft_2d(RowMatRef<c32> src, FftDirection dir, MutRowMatRef<c32> dst,
+                                  Allocator* alloc = nullptr) {
+    return fft_2d(src, dir, FftNormalization::Backward, dst, alloc);
+}
+[[nodiscard]] inline Error fft_2d(RowMatRef<c32> src, MutRowMatRef<c32> dst,
+                                  Allocator* alloc = nullptr) {
+    return fft_2d(src, FftDirection::Forward, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] inline Error ifft_2d(RowMatRef<c32> src, FftNormalization norm, MutRowMatRef<c32> dst,
+                                   Allocator* alloc = nullptr) {
+    return fft_2d(src, FftDirection::Inverse, norm, dst, alloc);
+}
+[[nodiscard]] inline Error ifft_2d(RowMatRef<c32> src, FftNormalization norm, MutRowMatRef<c32> dst,
+                                   Arena& scratch) {
+    return fft_2d(src, FftDirection::Inverse, norm, dst, scratch);
+}
+[[nodiscard]] inline Error ifft_2d(RowMatRef<c32> src, MutRowMatRef<c32> dst,
+                                   Allocator* alloc = nullptr) {
+    return fft_2d(src, FftDirection::Inverse, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] inline Error fft_2d_inplace(MutRowMatRef<c32> buf,
+                                          FftNormalization norm = FftNormalization::Backward,
+                                          Allocator* alloc = nullptr) {
+    return fft_2d(buf.as_ref(), FftDirection::Forward, norm, buf, alloc);
+}
+[[nodiscard]] inline Error fft_2d_inplace(MutRowMatRef<c32> buf, FftNormalization norm, Arena& scratch) {
+    return fft_2d(buf.as_ref(), FftDirection::Forward, norm, buf, scratch);
+}
+[[nodiscard]] inline Error ifft_2d_inplace(MutRowMatRef<c32> buf,
+                                           FftNormalization norm = FftNormalization::Backward,
+                                           Allocator* alloc = nullptr) {
+    return fft_2d(buf.as_ref(), FftDirection::Inverse, norm, buf, alloc);
+}
+[[nodiscard]] inline Error ifft_2d_inplace(MutRowMatRef<c32> buf, FftNormalization norm, Arena& scratch) {
+    return fft_2d(buf.as_ref(), FftDirection::Inverse, norm, buf, scratch);
+}
+
+[[nodiscard]] Error rfft_2d(RowMatRef<f32> src, FftNormalization norm, MutRowMatRef<c32> half_dst,
+                            Allocator* alloc = nullptr);
+[[nodiscard]] Error rfft_2d(RowMatRef<f32> src, FftNormalization norm, MutRowMatRef<c32> half_dst,
+                            Arena& scratch);
+[[nodiscard]] inline Error rfft_2d(RowMatRef<f32> src, MutRowMatRef<c32> half_dst,
+                                   Allocator* alloc = nullptr) {
+    return rfft_2d(src, FftNormalization::Backward, half_dst, alloc);
+}
+
+[[nodiscard]] Error irfft_2d(RowMatRef<c32> half_src, FftNormalization norm, MutRowMatRef<f32> dst,
+                             Allocator* alloc = nullptr);
+[[nodiscard]] Error irfft_2d(RowMatRef<c32> half_src, FftNormalization norm, MutRowMatRef<f32> dst,
+                             Arena& scratch);
+[[nodiscard]] inline Error irfft_2d(RowMatRef<c32> half_src, MutRowMatRef<f32> dst,
+                                    Allocator* alloc = nullptr) {
+    return irfft_2d(half_src, FftNormalization::Backward, dst, alloc);
+}
 
 // ============================================================================
 // Spectrum Shift Helpers (DC <-> Center, 1-D & 2-D, In-Place Safe)
@@ -606,15 +936,19 @@ constexpr void ifftshift_1d_inplace(MutArrayRef<T> buf) noexcept {
 }
 
 template <typename T>
-constexpr void fftshift_1d(ArrayRef<T> src, MutArrayRef<T> dst) noexcept {
+[[nodiscard]] constexpr Error fftshift_1d(detail::NonDeduced<ArrayRef<T>> src, MutArrayRef<T> dst) noexcept {
     const usize n = src.size();
-    KEEL_ASSERT(dst.size() == n);
-    if (n == 0) return;
+    if (dst.size() != n) {
+        return ErrorCode::InvalidArgument;
+    }
+    if (n == 0) return Error::ok();
     if (src.data() == dst.data()) {
         fftshift_1d_inplace(dst);
-        return;
+        return Error::ok();
     }
-    KEEL_ASSERT(dst.data() + n <= src.data() || src.data() + n <= dst.data());
+    if (!(dst.data() + n <= src.data() || src.data() + n <= dst.data())) {
+        return ErrorCode::InvalidArgument;
+    }
     const usize pivot = (n + 1) / 2;
     const usize tail = n - pivot;
     for (usize i = 0; i < tail; ++i) {
@@ -623,18 +957,23 @@ constexpr void fftshift_1d(ArrayRef<T> src, MutArrayRef<T> dst) noexcept {
     for (usize i = 0; i < pivot; ++i) {
         dst[tail + i] = src[i];
     }
+    return Error::ok();
 }
 
 template <typename T>
-constexpr void ifftshift_1d(ArrayRef<T> src, MutArrayRef<T> dst) noexcept {
+[[nodiscard]] constexpr Error ifftshift_1d(detail::NonDeduced<ArrayRef<T>> src, MutArrayRef<T> dst) noexcept {
     const usize n = src.size();
-    KEEL_ASSERT(dst.size() == n);
-    if (n == 0) return;
+    if (dst.size() != n) {
+        return ErrorCode::InvalidArgument;
+    }
+    if (n == 0) return Error::ok();
     if (src.data() == dst.data()) {
         ifftshift_1d_inplace(dst);
-        return;
+        return Error::ok();
     }
-    KEEL_ASSERT(dst.data() + n <= src.data() || src.data() + n <= dst.data());
+    if (!(dst.data() + n <= src.data() || src.data() + n <= dst.data())) {
+        return ErrorCode::InvalidArgument;
+    }
     const usize pivot = n / 2;
     const usize tail = n - pivot;
     for (usize i = 0; i < tail; ++i) {
@@ -643,106 +982,127 @@ constexpr void ifftshift_1d(ArrayRef<T> src, MutArrayRef<T> dst) noexcept {
     for (usize i = 0; i < pivot; ++i) {
         dst[tail + i] = src[i];
     }
+    return Error::ok();
 }
 
-template <typename T>
-constexpr void fftshift_2d_inplace(MutArrayRef<T> buf, usize rows, usize cols, FftStorageOrder order) noexcept {
-    KEEL_ASSERT(buf.size() == detail::sat_mul(rows, cols));
-    if (rows == 0 || cols == 0) return;
+template <typename T, IsMdLayout Layout>
+constexpr void fftshift_2d_inplace(MutMdRef<T, 2, Layout> buf) noexcept {
+    if (buf.empty()) return;
+    const usize rows = buf.rows();
+    const usize cols = buf.cols();
     const usize pr = (rows + 1) / 2;
     const usize pc = (cols + 1) / 2;
-    if (order == FftStorageOrder::ColMajor) {
+    MutArrayRef<T> flat = buf.flat();
+    if constexpr (IsSame<Layout, LayoutLeft>) {
         if (rows > 1) {
             for (usize c = 0; c < cols; ++c) {
-                detail::rotate_left_inplace(MutArrayRef<T>(buf.data() + c * rows, rows), pr);
+                detail::rotate_left_inplace(flat.slice(c * rows, rows), pr);
             }
         }
-        detail::rotate_blocks_left_inplace(buf.data(), cols, pc, rows);
+        detail::rotate_blocks_left_inplace(flat, cols, pc, rows);
     } else {
         if (cols > 1) {
             for (usize r = 0; r < rows; ++r) {
-                detail::rotate_left_inplace(MutArrayRef<T>(buf.data() + r * cols, cols), pc);
+                detail::rotate_left_inplace(flat.slice(r * cols, cols), pc);
             }
         }
-        detail::rotate_blocks_left_inplace(buf.data(), rows, pr, cols);
+        detail::rotate_blocks_left_inplace(flat, rows, pr, cols);
     }
 }
 
-template <typename T>
-constexpr void ifftshift_2d_inplace(MutArrayRef<T> buf, usize rows, usize cols, FftStorageOrder order) noexcept {
-    KEEL_ASSERT(buf.size() == detail::sat_mul(rows, cols));
-    if (rows == 0 || cols == 0) return;
+template <typename T, IsMdLayout Layout>
+constexpr void ifftshift_2d_inplace(MutMdRef<T, 2, Layout> buf) noexcept {
+    if (buf.empty()) return;
+    const usize rows = buf.rows();
+    const usize cols = buf.cols();
     const usize pr = rows / 2;
     const usize pc = cols / 2;
-    if (order == FftStorageOrder::ColMajor) {
+    MutArrayRef<T> flat = buf.flat();
+    if constexpr (IsSame<Layout, LayoutLeft>) {
         if (rows > 1) {
             for (usize c = 0; c < cols; ++c) {
-                detail::rotate_left_inplace(MutArrayRef<T>(buf.data() + c * rows, rows), pr);
+                detail::rotate_left_inplace(flat.slice(c * rows, rows), pr);
             }
         }
-        detail::rotate_blocks_left_inplace(buf.data(), cols, pc, rows);
+        detail::rotate_blocks_left_inplace(flat, cols, pc, rows);
     } else {
         if (cols > 1) {
             for (usize r = 0; r < rows; ++r) {
-                detail::rotate_left_inplace(MutArrayRef<T>(buf.data() + r * cols, cols), pc);
+                detail::rotate_left_inplace(flat.slice(r * cols, cols), pc);
             }
         }
-        detail::rotate_blocks_left_inplace(buf.data(), rows, pr, cols);
+        detail::rotate_blocks_left_inplace(flat, rows, pr, cols);
     }
 }
 
-template <typename T>
-constexpr void fftshift_2d(ArrayRef<T> src, MutArrayRef<T> dst, usize rows, usize cols, FftStorageOrder order) noexcept {
-    const usize total = detail::sat_mul(rows, cols);
-    KEEL_ASSERT(src.size() == total && dst.size() == total);
-    if (total == 0) return;
-    if (src.data() == dst.data()) {
-        fftshift_2d_inplace(dst, rows, cols, order);
-        return;
+template <typename T, IsMdLayout Layout>
+[[nodiscard]] constexpr Error fftshift_2d(
+    detail::NonDeduced<MdRef<T, 2, Layout>> src, MutMdRef<T, 2, Layout> dst) noexcept {
+    if (src.empty() && dst.empty()) return Error::ok();
+    if (src.rows() != dst.rows() || src.cols() != dst.cols()) {
+        return ErrorCode::InvalidArgument;
     }
-    KEEL_ASSERT(dst.data() + total <= src.data() || src.data() + total <= dst.data());
+    const usize rows = src.rows();
+    const usize cols = src.cols();
+    const usize total = src.size();
+    if (src.data() == dst.data()) {
+        fftshift_2d_inplace(dst);
+        return Error::ok();
+    }
+    if (!(dst.data() + total <= src.data() || src.data() + total <= dst.data())) {
+        return ErrorCode::InvalidArgument;
+    }
     const usize pr = (rows + 1) / 2;
     const usize pc = (cols + 1) / 2;
-    if (order == FftStorageOrder::ColMajor) {
+    ArrayRef<T> src_flat = src.flat();
+    MutArrayRef<T> dst_flat = dst.flat();
+    if constexpr (IsSame<Layout, LayoutLeft>) {
         for (usize c = 0; c < cols; ++c) {
             const usize src_c = (c + pc < cols) ? (c + pc) : (c + pc - cols);
-            fftshift_1d(ArrayRef<T>(src.data() + src_c * rows, rows),
-                        MutArrayRef<T>(dst.data() + c * rows, rows));
+            (void)fftshift_1d<T>(src_flat.slice(src_c * rows, rows), dst_flat.slice(c * rows, rows));
         }
     } else {
         for (usize r = 0; r < rows; ++r) {
             const usize src_r = (r + pr < rows) ? (r + pr) : (r + pr - rows);
-            fftshift_1d(ArrayRef<T>(src.data() + src_r * cols, cols),
-                        MutArrayRef<T>(dst.data() + r * cols, cols));
+            (void)fftshift_1d<T>(src_flat.slice(src_r * cols, cols), dst_flat.slice(r * cols, cols));
         }
     }
+    return Error::ok();
 }
 
-template <typename T>
-constexpr void ifftshift_2d(ArrayRef<T> src, MutArrayRef<T> dst, usize rows, usize cols, FftStorageOrder order) noexcept {
-    const usize total = detail::sat_mul(rows, cols);
-    KEEL_ASSERT(src.size() == total && dst.size() == total);
-    if (total == 0) return;
-    if (src.data() == dst.data()) {
-        ifftshift_2d_inplace(dst, rows, cols, order);
-        return;
+template <typename T, IsMdLayout Layout>
+[[nodiscard]] constexpr Error ifftshift_2d(
+    detail::NonDeduced<MdRef<T, 2, Layout>> src, MutMdRef<T, 2, Layout> dst) noexcept {
+    if (src.empty() && dst.empty()) return Error::ok();
+    if (src.rows() != dst.rows() || src.cols() != dst.cols()) {
+        return ErrorCode::InvalidArgument;
     }
-    KEEL_ASSERT(dst.data() + total <= src.data() || src.data() + total <= dst.data());
+    const usize rows = src.rows();
+    const usize cols = src.cols();
+    const usize total = src.size();
+    if (src.data() == dst.data()) {
+        ifftshift_2d_inplace(dst);
+        return Error::ok();
+    }
+    if (!(dst.data() + total <= src.data() || src.data() + total <= dst.data())) {
+        return ErrorCode::InvalidArgument;
+    }
     const usize pr = rows / 2;
     const usize pc = cols / 2;
-    if (order == FftStorageOrder::ColMajor) {
+    ArrayRef<T> src_flat = src.flat();
+    MutArrayRef<T> dst_flat = dst.flat();
+    if constexpr (IsSame<Layout, LayoutLeft>) {
         for (usize c = 0; c < cols; ++c) {
             const usize src_c = (c + pc < cols) ? (c + pc) : (c + pc - cols);
-            ifftshift_1d(ArrayRef<T>(src.data() + src_c * rows, rows),
-                         MutArrayRef<T>(dst.data() + c * rows, rows));
+            (void)ifftshift_1d<T>(src_flat.slice(src_c * rows, rows), dst_flat.slice(c * rows, rows));
         }
     } else {
         for (usize r = 0; r < rows; ++r) {
             const usize src_r = (r + pr < rows) ? (r + pr) : (r + pr - rows);
-            ifftshift_1d(ArrayRef<T>(src.data() + src_r * cols, cols),
-                         MutArrayRef<T>(dst.data() + r * cols, cols));
+            (void)ifftshift_1d<T>(src_flat.slice(src_r * cols, cols), dst_flat.slice(r * cols, cols));
         }
     }
+    return Error::ok();
 }
 
 } // namespace keel::fft
