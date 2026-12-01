@@ -2,7 +2,7 @@
 
 #include "keel/lru_cache.h"
 
-#include <cstdlib>
+#include <new>
 
 namespace keel::fft {
 
@@ -19,21 +19,15 @@ constexpr usize kPlanLruCapacity = 32;
 constexpr usize kMaxCachedFftLen = usize{1} << 18; // 262144; larger one-off plans are freed immediately
 
 void* cache_sys_alloc(void* /*ctx*/, usize size, usize align) noexcept {
+    if (size == 0) return nullptr;
     const usize actual_align = (align < kCacheHeaderBytes) ? kCacheHeaderBytes : align;
-    const usize total = size + actual_align;
-    void* raw = std::malloc(total); // keel-lint: ignore
-    if (!raw) return nullptr;
-    const usize raw_addr = reinterpret_cast<usize>(raw);
-    const usize aligned_addr = (raw_addr + actual_align) & ~(actual_align - 1);
-    void** slot = reinterpret_cast<void**>(aligned_addr - sizeof(void*));
-    *slot = raw;
-    return reinterpret_cast<void*>(aligned_addr);
+    return ::operator new(size, std::align_val_t{actual_align}, std::nothrow);
 }
 
-void cache_sys_free(void* /*ctx*/, void* ptr, usize /*size*/, usize /*align*/) noexcept {
+void cache_sys_free(void* /*ctx*/, void* ptr, usize /*size*/, usize align) noexcept {
     if (!ptr) return;
-    void** slot = reinterpret_cast<void**>(reinterpret_cast<usize>(ptr) - sizeof(void*));
-    std::free(*slot); // keel-lint: ignore
+    const usize actual_align = (align < kCacheHeaderBytes) ? kCacheHeaderBytes : align;
+    ::operator delete(ptr, std::align_val_t{actual_align});
 }
 
 void* cache_sys_realloc(void* ctx, void* ptr, usize old_size, usize new_size, usize align) noexcept {

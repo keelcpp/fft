@@ -3,6 +3,7 @@ project(keel_fft VERSION 1.0.0 LANGUAGES CXX)
 
 option(KEEL_FFT_WITH_HIGHWAY "Enable Google Highway SIMD acceleration in keel_fft" ON)
 option(KEEL_FFT_NO_EXCEPTIONS_RTTI "Compile keel_fft without C++ exceptions and RTTI" OFF)
+option(KEEL_FFT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors in keel_fft" ${PROJECT_IS_TOP_LEVEL})
 option(KEEL_FFT_BUILD_TESTS "Build keel_fft unit tests and header purity checks" ${PROJECT_IS_TOP_LEVEL})
 option(KEEL_FFT_BUILD_BENCHMARKS "Build keel_fft head-to-head benchmarks against PocketFFT" OFF)
 
@@ -18,7 +19,7 @@ if(NOT TARGET keel::keel)
     FetchContent_Declare(
         keel
         GIT_REPOSITORY https://github.com/keelcpp/keel.git
-        GIT_TAG        9e165f4b9004d8b46dd15a683b9b7d192bcc7843
+        GIT_TAG        befcdeb5e42861791535c3a22948cf14f3b50241
     )
     FetchContent_MakeAvailable(keel)
 endif()
@@ -96,7 +97,7 @@ target_include_directories(keel_fft
 )
 
 if(MSVC)
-    target_compile_options(keel_fft PRIVATE /W4 /utf-8 /bigobj)
+    target_compile_options(keel_fft PRIVATE /bigobj)
     if(KEEL_FFT_NO_EXCEPTIONS_RTTI)
         string(REGEX REPLACE "/EH[a-z]+" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
         string(REGEX REPLACE "/GR" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
@@ -104,7 +105,6 @@ if(MSVC)
         target_compile_definitions(keel_fft PUBLIC _HAS_EXCEPTIONS=0)
     endif()
 else()
-    target_compile_options(keel_fft PRIVATE -Wall -Wextra -Wpedantic)
     if(KEEL_FFT_NO_EXCEPTIONS_RTTI)
         target_compile_options(keel_fft PUBLIC -fno-exceptions -fno-rtti)
     endif()
@@ -114,19 +114,22 @@ if(KEEL_FFT_BUILD_TESTS)
     enable_testing()
 endif()
 
-if(COMMAND keel_enforce_guidelines)
-    keel_enforce_guidelines(keel_fft
-        SCOPE ALL
-        BAN_RAW_INTS ALL
-        BAN_RAW_FLOATS ALL
-        HEADERS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/include"
-        EXCLUDE_FILES "${CMAKE_CURRENT_SOURCE_DIR}/include/keel/fft_interop_std.h"
-        ALLOWED_ANGLE_PREFIXES "hwy/"
-        STANDALONE_HEADERS ${KEEL_FFT_BUILD_TESTS}
-        TEST_NAME test_guidelines_headers
-        WARNINGS OFF
-    )
-endif()
+keel_enforce_guidelines(keel_fft
+    SCOPE ALL
+    BAN_STL ON
+    BAN_RAW_INTS ALL
+    BAN_RAW_FLOATS ALL
+    BAN_ARITHMETIC_STATIC_CAST ALL
+    ALLOW_STDEXCEPT OFF
+    HEADERS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    SCAN_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    EXCLUDE_FILES "${CMAKE_CURRENT_SOURCE_DIR}/include/keel/fft_interop_std.h"
+    ALLOWED_ANGLE_PREFIXES "hwy/"
+    STANDALONE_HEADERS ${KEEL_FFT_BUILD_TESTS}
+    TEST_NAME test_guidelines_headers
+    WARNINGS ON
+    WARNINGS_AS_ERRORS ${KEEL_FFT_WARNINGS_AS_ERRORS}
+)
 
 include(CMakePackageConfigHelpers)
 install(TARGETS keel_fft EXPORT keel_fftTargets
@@ -161,19 +164,16 @@ if(KEEL_FFT_BUILD_TESTS)
 
     add_executable(test_fft tests/test_fft.cpp)
     target_link_libraries(test_fft PRIVATE keel::fft)
-    if(MSVC)
-        target_compile_options(test_fft PRIVATE /W4 /utf-8)
-    else()
-        target_compile_options(test_fft PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
-    if(COMMAND keel_enforce_guidelines)
-        keel_enforce_guidelines(test_fft
-            SCOPE ALL
-            BAN_RAW_INTS ALL
-            BAN_RAW_FLOATS ALL
-            WARNINGS OFF
-        )
-    endif()
+    keel_enforce_guidelines(test_fft
+        SCOPE ALL
+        BAN_STL ON
+        BAN_RAW_INTS ALL
+        BAN_RAW_FLOATS ALL
+        BAN_ARITHMETIC_STATIC_CAST ALL
+        ALLOW_STDEXCEPT OFF
+        WARNINGS ON
+        WARNINGS_AS_ERRORS ${KEEL_FFT_WARNINGS_AS_ERRORS}
+    )
     add_test(NAME test_fft COMMAND test_fft)
 
     get_target_property(KEEL_CORE_INC_DIRS keel::keel INTERFACE_INCLUDE_DIRECTORIES)
@@ -214,7 +214,7 @@ if(KEEL_FFT_BUILD_BENCHMARKS)
     target_link_libraries(bench_fft PRIVATE keel::fft)
     target_include_directories(bench_fft SYSTEM PRIVATE "${pocketfft_SOURCE_DIR}")
     if(MSVC)
-        target_compile_options(bench_fft PRIVATE /W4 /utf-8 /O2)
+        target_compile_options(bench_fft PRIVATE /O2)
         if(CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64|X64")
             target_compile_options(bench_fft PRIVATE /arch:AVX2)
         endif()
@@ -224,14 +224,15 @@ if(KEEL_FFT_BUILD_BENCHMARKS)
             target_compile_options(bench_fft PRIVATE -march=native)
         endif()
     endif()
-    if(COMMAND keel_enforce_guidelines)
-        keel_enforce_guidelines(bench_fft
-            SCOPE ALL
-            BAN_STL OFF
-            BAN_RAW_INTS ALL
-            BAN_RAW_FLOATS ALL
-            ALLOWED_INCLUDE_ROOTS "${pocketfft_SOURCE_DIR}"
-            WARNINGS OFF
-        )
-    endif()
+    keel_enforce_guidelines(bench_fft
+        SCOPE ALL
+        BAN_STL ON
+        BAN_RAW_INTS ALL
+        BAN_RAW_FLOATS ALL
+        BAN_ARITHMETIC_STATIC_CAST ALL
+        ALLOW_STDEXCEPT OFF
+        ALLOWED_INCLUDE_ROOTS "${pocketfft_SOURCE_DIR}"
+        WARNINGS ON
+        WARNINGS_AS_ERRORS ${KEEL_FFT_WARNINGS_AS_ERRORS}
+    )
 endif()
