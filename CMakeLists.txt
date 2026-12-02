@@ -1,14 +1,15 @@
 cmake_minimum_required(VERSION 3.21)
-project(keel_fft VERSION 1.0.0 LANGUAGES CXX)
+project(keel_fft VERSION 1.1.0 LANGUAGES CXX)
 
 option(KEEL_FFT_WITH_HIGHWAY "Enable Google Highway SIMD acceleration in keel_fft" ON)
+option(KEEL_FFT_WITH_THREADS "Enable multi-threaded parallel execution via keel::parallel_team" ON)
 option(KEEL_FFT_NO_EXCEPTIONS_RTTI "Compile keel_fft without C++ exceptions and RTTI" OFF)
 option(KEEL_FFT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors in keel_fft" ${PROJECT_IS_TOP_LEVEL})
 option(KEEL_FFT_BUILD_TESTS "Build keel_fft unit tests and header purity checks" ${PROJECT_IS_TOP_LEVEL})
 option(KEEL_FFT_BUILD_BENCHMARKS "Build keel_fft head-to-head benchmarks against PocketFFT" OFF)
 
 if(NOT TARGET keel::keel)
-    find_package(keel QUIET CONFIG)
+    find_package(keel 1.4.0 QUIET CONFIG)
 endif()
 if(NOT TARGET keel::keel)
     include(FetchContent)
@@ -19,7 +20,7 @@ if(NOT TARGET keel::keel)
     FetchContent_Declare(
         keel
         GIT_REPOSITORY https://github.com/keelcpp/keel.git
-        GIT_TAG        befcdeb5e42861791535c3a22948cf14f3b50241
+        GIT_TAG        66383c8534eedeca2f82d1bf4d12b3b0bbcc12b1
     )
     FetchContent_MakeAvailable(keel)
 endif()
@@ -78,6 +79,10 @@ if(KEEL_FFT_WITH_HIGHWAY)
     if(_keel_fft_hwy_inc)
         target_include_directories(keel_fft SYSTEM PRIVATE ${_keel_fft_hwy_inc})
     endif()
+endif()
+
+if(KEEL_FFT_WITH_THREADS)
+    target_compile_definitions(keel_fft PRIVATE KEEL_FFT_WITH_THREADS=1)
 endif()
 
 target_compile_features(keel_fft PUBLIC cxx_std_20)
@@ -151,7 +156,7 @@ configure_package_config_file(
 write_basic_package_version_file(
     "${CMAKE_CURRENT_BINARY_DIR}/keel_fftConfigVersion.cmake"
     VERSION ${PROJECT_VERSION}
-    COMPATIBILITY SameMinorVersion
+    COMPATIBILITY SameMajorVersion
 )
 install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/keel_fftConfig.cmake"
@@ -232,6 +237,30 @@ if(KEEL_FFT_BUILD_BENCHMARKS)
         BAN_ARITHMETIC_STATIC_CAST ALL
         ALLOW_STDEXCEPT OFF
         ALLOWED_INCLUDE_ROOTS "${pocketfft_SOURCE_DIR}"
+        WARNINGS ON
+        WARNINGS_AS_ERRORS ${KEEL_FFT_WARNINGS_AS_ERRORS}
+    )
+
+    add_executable(bench_vs_fftw benchmarks/bench_vs_fftw.cpp)
+    target_link_libraries(bench_vs_fftw PRIVATE keel::fft)
+    if(MSVC)
+        target_compile_options(bench_vs_fftw PRIVATE /O2)
+        if(CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64|X64")
+            target_compile_options(bench_vs_fftw PRIVATE /arch:AVX2)
+        endif()
+    else()
+        target_compile_options(bench_vs_fftw PRIVATE -O3)
+        if(NOT CMAKE_CROSSCOMPILING AND NOT EMSCRIPTEN)
+            target_compile_options(bench_vs_fftw PRIVATE -march=native)
+        endif()
+    endif()
+    keel_enforce_guidelines(bench_vs_fftw
+        SCOPE ALL
+        BAN_STL ON
+        BAN_RAW_INTS ALL
+        BAN_RAW_FLOATS ALL
+        BAN_ARITHMETIC_STATIC_CAST ALL
+        ALLOW_STDEXCEPT OFF
         WARNINGS ON
         WARNINGS_AS_ERRORS ${KEEL_FFT_WARNINGS_AS_ERRORS}
     )

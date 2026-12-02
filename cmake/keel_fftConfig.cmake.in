@@ -1,7 +1,7 @@
 @PACKAGE_INIT@
 
 include(CMakeFindDependencyMacro)
-find_dependency(keel)
+find_dependency(keel 1.4.0)
 if(@KEEL_FFT_WITH_HIGHWAY@)
     find_dependency(hwy)
 endif()

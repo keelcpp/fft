@@ -1105,4 +1105,17 @@ template <typename T, IsMdLayout Layout>
     return Error::ok();
 }
 
+// ============================================================================
+// Thread Pool Concurrency Control
+// ============================================================================
+
+#define KEEL_FFT_HAS_THREAD_API 1
+
+// Configure maximum worker threads used by `keel::fft` (`0` selects physical CPU cores automatically, `1` runs single-threaded).
+// Explicit `Arena& scratch` overloads always execute deterministically on the calling thread.
+void set_num_threads(u32 num_threads) noexcept;
+
+// Returns effective worker thread count configured for `keel::fft` (`>= 1`).
+[[nodiscard]] u32 get_num_threads() noexcept;
+
 } // namespace keel::fft

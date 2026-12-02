@@ -169,35 +169,111 @@ void bluestein_post_chirp_soa(const f32* u_re, const f32* u_im, usize n,
 }
 
 void rfft_untwist(const f64* z_re, const f64* z_im, usize n,
-                  const f64* w_re, const f64* w_im, f64 scale,
+                  const f64* anchor_re, const f64* anchor_im,
+                  const f64* fine_re, const f64* fine_im, f64 scale,
                   c64* dst, bool write_conjugate_tail) noexcept {
     if (write_conjugate_tail) {
-        portable::rfft_untwist_body<f64, true>(z_re, z_im, n, w_re, w_im, scale, dst);
+        portable::rfft_untwist_body<f64, true>(z_re, z_im, n, anchor_re, anchor_im, fine_re, fine_im, scale, dst);
     } else {
-        portable::rfft_untwist_body<f64, false>(z_re, z_im, n, w_re, w_im, scale, dst);
+        portable::rfft_untwist_body<f64, false>(z_re, z_im, n, anchor_re, anchor_im, fine_re, fine_im, scale, dst);
     }
 }
 
 void rfft_untwist(const f32* z_re, const f32* z_im, usize n,
-                  const f32* w_re, const f32* w_im, f32 scale,
+                  const f32* anchor_re, const f32* anchor_im,
+                  const f32* fine_re, const f32* fine_im, f32 scale,
                   c32* dst, bool write_conjugate_tail) noexcept {
     if (write_conjugate_tail) {
-        portable::rfft_untwist_body<f32, true>(z_re, z_im, n, w_re, w_im, scale, dst);
+        portable::rfft_untwist_body<f32, true>(z_re, z_im, n, anchor_re, anchor_im, fine_re, fine_im, scale, dst);
     } else {
-        portable::rfft_untwist_body<f32, false>(z_re, z_im, n, w_re, w_im, scale, dst);
+        portable::rfft_untwist_body<f32, false>(z_re, z_im, n, anchor_re, anchor_im, fine_re, fine_im, scale, dst);
     }
 }
 
 void irfft_twist(const c64* half_src, usize n,
-                 const f64* w_re, const f64* w_im,
+                 const f64* anchor_re, const f64* anchor_im,
+                 const f64* fine_re, const f64* fine_im,
                  f64* z_re, f64* z_im) noexcept {
-    portable::irfft_twist_body(half_src, n, w_re, w_im, z_re, z_im);
+    portable::irfft_twist_body(half_src, n, anchor_re, anchor_im, fine_re, fine_im, z_re, z_im);
 }
 
 void irfft_twist(const c32* half_src, usize n,
-                 const f32* w_re, const f32* w_im,
+                 const f32* anchor_re, const f32* anchor_im,
+                 const f32* fine_re, const f32* fine_im,
                  f32* z_re, f32* z_im) noexcept {
-    portable::irfft_twist_body(half_src, n, w_re, w_im, z_re, z_im);
+    portable::irfft_twist_body(half_src, n, anchor_re, anchor_im, fine_re, fine_im, z_re, z_im);
+}
+
+void rfft_untwist_aos_range(const c64* z, usize n,
+                            const f64* anchor_re, const f64* anchor_im,
+                            const f64* fine_re, const f64* fine_im, f64 scale,
+                            c64* dst, bool write_conjugate_tail,
+                            usize pair_beg, usize pair_end) noexcept {
+    if (write_conjugate_tail) {
+        portable::rfft_untwist_aos_range_body<f64, true>(z, n, anchor_re, anchor_im, fine_re, fine_im, scale, dst, pair_beg, pair_end);
+    } else {
+        portable::rfft_untwist_aos_range_body<f64, false>(z, n, anchor_re, anchor_im, fine_re, fine_im, scale, dst, pair_beg, pair_end);
+    }
+}
+
+void rfft_untwist_aos_range(const c32* z, usize n,
+                            const f32* anchor_re, const f32* anchor_im,
+                            const f32* fine_re, const f32* fine_im, f32 scale,
+                            c32* dst, bool write_conjugate_tail,
+                            usize pair_beg, usize pair_end) noexcept {
+    if (write_conjugate_tail) {
+        portable::rfft_untwist_aos_range_body<f32, true>(z, n, anchor_re, anchor_im, fine_re, fine_im, scale, dst, pair_beg, pair_end);
+    } else {
+        portable::rfft_untwist_aos_range_body<f32, false>(z, n, anchor_re, anchor_im, fine_re, fine_im, scale, dst, pair_beg, pair_end);
+    }
+}
+
+void irfft_twist_aos_range(const c64* half_src, usize n,
+                           const f64* anchor_re, const f64* anchor_im,
+                           const f64* fine_re, const f64* fine_im,
+                           c64* z, usize pair_beg, usize pair_end) noexcept {
+    portable::irfft_twist_aos_range_body(half_src, n, anchor_re, anchor_im, fine_re, fine_im, z, pair_beg, pair_end);
+}
+
+void irfft_twist_aos_range(const c32* half_src, usize n,
+                           const f32* anchor_re, const f32* anchor_im,
+                           const f32* fine_re, const f32* fine_im,
+                           c32* z, usize pair_beg, usize pair_end) noexcept {
+    portable::irfft_twist_aos_range_body(half_src, n, anchor_re, anchor_im, fine_re, fine_im, z, pair_beg, pair_end);
+}
+
+void transpose_complex(const c64* src, usize src_ld,
+                       c64* dst, usize dst_ld,
+                       usize rows, usize cols) noexcept {
+    portable::transpose_complex_portable(src, src_ld, dst, dst_ld, rows, cols);
+}
+
+void transpose_complex(const c32* src, usize src_ld,
+                       c32* dst, usize dst_ld,
+                       usize rows, usize cols) noexcept {
+    portable::transpose_complex_portable(src, src_ld, dst, dst_ld, rows, cols);
+}
+
+void six_step_twiddle_mul_store(const c64* src, c64* dst, usize n1,
+                                const f64* anchor_re, const f64* anchor_im,
+                                const f64* fine_re, const f64* fine_im,
+                                FftDirection dir) noexcept {
+    if (dir == FftDirection::Forward) {
+        portable::six_step_twiddle_mul_store_dir<f64, false>(src, dst, n1, anchor_re, anchor_im, fine_re, fine_im);
+    } else {
+        portable::six_step_twiddle_mul_store_dir<f64, true>(src, dst, n1, anchor_re, anchor_im, fine_re, fine_im);
+    }
+}
+
+void six_step_twiddle_mul_store(const c32* src, c32* dst, usize n1,
+                                const f32* anchor_re, const f32* anchor_im,
+                                const f32* fine_re, const f32* fine_im,
+                                FftDirection dir) noexcept {
+    if (dir == FftDirection::Forward) {
+        portable::six_step_twiddle_mul_store_dir<f32, false>(src, dst, n1, anchor_re, anchor_im, fine_re, fine_im);
+    } else {
+        portable::six_step_twiddle_mul_store_dir<f32, true>(src, dst, n1, anchor_re, anchor_im, fine_re, fine_im);
+    }
 }
 
 } // namespace keel::fft::detail

@@ -1096,6 +1096,188 @@ void test_stockham_planned_pow2_batches_and_padding() {
     }
 }
 
+void test_radix7_six_step_and_multithreading() {
+    Rng rng;
+
+    // 1. Thread configuration API
+    set_num_threads(1u);
+    TEST_CHECK(get_num_threads() == 1u);
+    set_num_threads(4u);
+    TEST_CHECK(get_num_threads() == 1u || get_num_threads() == 4u);
+    set_num_threads(0u);
+    TEST_CHECK(get_num_threads() >= 1u);
+
+    // 2. SIMD codelets (`16, 32, 64`), fused `8x8` stages, and Radix-7 sizes vs O(N^2) exact reference
+    const usize r7_sizes[] = {7, 14, 16, 21, 28, 32, 35, 42, 49, 56, 63, 64, 70, 98, 112, 128, 192, 196, 256, 343, 512, 960, 1792};
+    for (usize n : r7_sizes) {
+        auto p64 = FftPlan1D::create(n);
+        auto p32 = FftPlan1DF32::create(n);
+        TEST_CHECK(p64.is_ok() && p32.is_ok());
+        TEST_CHECK(p64->is_smooth() && p64->algorithm() == FftAlgorithm::Stockham);
+        TEST_CHECK(p32->is_smooth() && p32->algorithm() == FftAlgorithm::Stockham);
+
+        Array<c64> c64_in(n), c64_fwd(n), c64_rec(n);
+        Array<c32> c32_in(n), c32_fwd(n), c32_rec(n);
+        Array<f64> r64_in(n), r64_rec(n);
+        Array<f32> r32_in(n), r32_rec(n);
+        for (usize i = 0; i < n; ++i) {
+            const f64 re = rng.next_f64();
+            const f64 im = rng.next_f64();
+            c64_in[i] = c64(re, im);
+            c32_in[i] = c32(as<f32>(re), as<f32>(im));
+            r64_in[i] = re;
+            r32_in[i] = as<f32>(re);
+        }
+
+        TEST_CHECK(p64->exec(c64_in, FftDirection::Forward, c64_fwd).is_ok());
+        if (n <= 343) {
+            Array<c64> ref = naive_dft(c64_in, FftDirection::Forward);
+            TEST_CHECK(max_abs_diff_c64(c64_fwd, ref) < 1e-11);
+        }
+        TEST_CHECK(p64->exec(c64_fwd, FftDirection::Inverse, c64_rec).is_ok());
+        TEST_CHECK(max_abs_diff_c64(c64_rec, c64_in) < 1e-11);
+
+        TEST_CHECK(p32->exec(c32_in, FftDirection::Forward, c32_fwd).is_ok());
+        TEST_CHECK(p32->exec(c32_fwd, FftDirection::Inverse, c32_rec).is_ok());
+        TEST_CHECK(max_abs_diff_c32(c32_rec, c32_in) < 5e-5f);
+
+        Array<c64> h64(rfft_spectrum_len(n));
+        Array<c32> h32(rfft_spectrum_len(n));
+        TEST_CHECK(p64->exec_rfft(r64_in, h64).is_ok());
+        TEST_CHECK(p64->exec_irfft(h64, r64_rec).is_ok());
+        TEST_CHECK(max_abs_diff_f64(r64_rec, r64_in) < 1e-11);
+
+        TEST_CHECK(p32->exec_rfft(r32_in, h32).is_ok());
+        TEST_CHECK(p32->exec_irfft(h32, r32_rec).is_ok());
+        TEST_CHECK(max_abs_diff_f32(r32_rec, r32_in) < 5e-5f);
+    }
+
+    // 3. Large Six-Step smooth sizes & large Bluestein: 1T vs Multi-Thread + RT Arena budget check
+    const usize large_sizes[] = {24576, 28672, 32768, 57344, 65536, 75000, 65537};
+    for (usize n : large_sizes) {
+        auto p64_res = FftPlan1D::create(n);
+        auto p32_res = FftPlan1DF32::create(n);
+        TEST_CHECK(p64_res.is_ok() && p32_res.is_ok());
+        const FftPlan1D& p64 = *p64_res;
+        const FftPlan1DF32& p32 = *p32_res;
+
+        auto cloned_res = p64.clone();
+        TEST_CHECK(cloned_res.is_ok() && cloned_res->size() == n);
+
+        Array<c64> c_in(n), c_1t(n), c_mt(n), c_rec(n);
+        Array<f64> r_in(n), r_rec1(n), r_rec_mt(n);
+        Array<c64> h_1t(rfft_spectrum_len(n)), h_mt(rfft_spectrum_len(n));
+        Array<c32> c32_in(n), c32_1t(n), c32_mt(n), c32_rec(n);
+
+        for (usize i = 0; i < n; ++i) {
+            const f64 re = rng.next_f64();
+            const f64 im = rng.next_f64();
+            c_in[i] = c64(re, im);
+            r_in[i] = re;
+            c32_in[i] = c32(as<f32>(re), as<f32>(im));
+        }
+
+        set_num_threads(1u);
+        TEST_CHECK(p64.exec(c_in, FftDirection::Forward, c_1t).is_ok());
+        TEST_CHECK(p64.exec_rfft(r_in, h_1t).is_ok());
+        TEST_CHECK(p64.exec_irfft(h_1t, r_rec1).is_ok());
+        TEST_CHECK(p32.exec(c32_in, FftDirection::Forward, c32_1t).is_ok());
+
+        set_num_threads(0u);
+        TEST_CHECK(cloned_res->exec(c_in, FftDirection::Forward, c_mt).is_ok());
+        TEST_CHECK(p64.exec(c_mt, FftDirection::Inverse, c_rec).is_ok());
+        TEST_CHECK(p64.exec_rfft(r_in, h_mt).is_ok());
+        TEST_CHECK(p64.exec_irfft(h_mt, r_rec_mt).is_ok());
+        TEST_CHECK(p32.exec(c32_in, FftDirection::Forward, c32_mt).is_ok());
+        TEST_CHECK(p32.exec(c32_mt, FftDirection::Inverse, c32_rec).is_ok());
+
+        TEST_CHECK(max_abs_diff_c64(c_mt, c_1t) < 1e-11);
+        TEST_CHECK(max_abs_diff_c64(c_rec, c_in) < 1e-10);
+        TEST_CHECK(max_abs_diff_c64(h_mt, h_1t) < 1e-11);
+        TEST_CHECK(max_abs_diff_f64(r_rec1, r_in) < 1e-10);
+        TEST_CHECK(max_abs_diff_f64(r_rec_mt, r_in) < 1e-10);
+        // Verify both 1T (direct L2 Stockham) and MT (Six-Step) `f32` forward spectra against `f64` ground truth
+        f32 max_err_1t = 0.0f;
+        f32 max_err_mt = 0.0f;
+        for (usize i = 0; i < n; ++i) {
+            const c32 ref32(as<f32>(c_1t[i].re), as<f32>(c_1t[i].im));
+            const f32 d1 = abs(c32_1t[i] - ref32);
+            const f32 dm = abs(c32_mt[i] - ref32);
+            if (d1 > max_err_1t) max_err_1t = d1;
+            if (dm > max_err_mt) max_err_mt = dm;
+        }
+        const f32 fwd_tol_f32 = 2.5e-6f * keel::sqrt(as<f32>(n));
+        TEST_CHECK(max_err_1t < fwd_tol_f32);
+        TEST_CHECK(max_err_mt < fwd_tol_f32);
+        TEST_CHECK(max_abs_diff_c32(c32_rec, c32_in) < 2e-4f);
+
+        // Verify deterministic RT Arena scratch budget on Six-Step & large Bluestein (zero heap allocations!)
+        if (n == 32768 || n == 65536 || n == 65537) {
+            Arena rt_scratch(p64.scratch_bytes());
+            {
+                ArenaTemp warm = rt_scratch.begin_temp();
+                (void)warm.alloc_slice<u8>(p64.scratch_bytes(), 64);
+            }
+            Allocator* prev_default = default_allocator();
+            CountingCtx count_ctx{.upstream = prev_default, .alloc_calls = 0};
+            Allocator counting{.alloc = &counting_alloc, .realloc = &counting_realloc, .free = &counting_free, .ctx = &count_ctx};
+            set_default_allocator(&counting);
+
+            TEST_CHECK(p64.exec(c_in, FftDirection::Forward, FftNormalization::Backward, c_mt, rt_scratch).is_ok());
+            TEST_CHECK(p64.exec_inplace(c_mt, FftDirection::Inverse, FftNormalization::Backward, rt_scratch).is_ok());
+            TEST_CHECK(p64.exec_rfft(r_in, FftNormalization::Backward, h_mt, rt_scratch).is_ok());
+            TEST_CHECK(p64.exec_irfft(h_mt, FftNormalization::Backward, r_rec_mt, rt_scratch).is_ok());
+
+            set_default_allocator(prev_default);
+            TEST_CHECK(count_ctx.alloc_calls == 0);
+            TEST_CHECK(rt_scratch.overflow_used() == 0);
+            TEST_CHECK(rt_scratch.used() == 0);
+            TEST_CHECK(max_abs_diff_c64(c_mt, c_in) < 1e-10);
+            TEST_CHECK(max_abs_diff_f64(r_rec_mt, r_in) < 1e-10);
+        }
+    }
+
+    // 4. Multi-threaded strided panel batches & non-square 2D C2C / RFFT / IRFFT (1T vs MT)
+    {
+        const usize rows = 385, cols = 510;
+        const usize tot = rows * cols;
+        Array<c64> mat_in(tot), mat_1t(tot), mat_mt(tot), mat_rec(tot);
+        Array<f64> r_in(tot), r_rec(tot);
+        Array<c64> rh_1t(rows * (cols / 2 + 1)), rh_mt(rows * (cols / 2 + 1));
+        for (usize i = 0; i < tot; ++i) {
+            const f64 re = rng.next_f64();
+            mat_in[i] = c64(re, rng.next_f64());
+            r_in[i] = re;
+        }
+
+        const usize dims[2] = {rows, cols};
+        const FftBatchLayout strided_axis0 = *FftBatchLayout::from_row_major(ArrayRef<usize>(dims, 2), 0);
+
+        set_num_threads(1u);
+        TEST_CHECK(fft_batch(mat_in, strided_axis0, FftDirection::Forward, mat_1t).is_ok());
+        set_num_threads(0u);
+        TEST_CHECK(fft_batch(mat_in, strided_axis0, FftDirection::Forward, mat_mt).is_ok());
+        TEST_CHECK(ifft_batch(mat_mt, strided_axis0, mat_rec).is_ok());
+        TEST_CHECK(max_abs_diff_c64(mat_mt, mat_1t) < 1e-11);
+        TEST_CHECK(max_abs_diff_c64(mat_rec, mat_in) < 1e-11);
+
+        set_num_threads(1u);
+        TEST_CHECK(fft_2d(RowMatRef<c64>(mat_in, rows, cols), MutRowMatRef<c64>(mat_1t, rows, cols)).is_ok());
+        TEST_CHECK(rfft_2d(RowMatRef<f64>(r_in, rows, cols), MutRowMatRef<c64>(rh_1t, rows, cols / 2 + 1)).is_ok());
+
+        set_num_threads(0u);
+        TEST_CHECK(fft_2d(RowMatRef<c64>(mat_in, rows, cols), MutRowMatRef<c64>(mat_mt, rows, cols)).is_ok());
+        TEST_CHECK(ifft_2d(RowMatRef<c64>(mat_mt, rows, cols), MutRowMatRef<c64>(mat_rec, rows, cols)).is_ok());
+        TEST_CHECK(rfft_2d(RowMatRef<f64>(r_in, rows, cols), MutRowMatRef<c64>(rh_mt, rows, cols / 2 + 1)).is_ok());
+        TEST_CHECK(irfft_2d(RowMatRef<c64>(rh_mt, rows, cols / 2 + 1), MutRowMatRef<f64>(r_rec, rows, cols)).is_ok());
+
+        TEST_CHECK(max_abs_diff_c64(mat_mt, mat_1t) < 1e-11);
+        TEST_CHECK(max_abs_diff_c64(mat_rec, mat_in) < 1e-11);
+        TEST_CHECK(max_abs_diff_c64(rh_mt, rh_1t) < 1e-11);
+        TEST_CHECK(max_abs_diff_f64(r_rec, r_in) < 1e-11);
+    }
+}
+
 template <typename T>
 bool write_bin(keel::StringRef dir, keel::StringRef name, ArrayRef<T> arr) {
     keel::String path = keel::format("{}/{}", dir, name);
@@ -1243,6 +1425,7 @@ int main(int argc, char** argv) {
     test_2d_transforms_shifts_and_aliasing();
     test_rt_arena_scratch_and_lru_cache();
     test_stockham_planned_pow2_batches_and_padding();
+    test_radix7_six_step_and_multithreading();
 
     if (g_tests_failed != 0) {
         keel::eprintln("{} test check(s) FAILED ({} passed)", g_tests_failed, g_tests_passed);

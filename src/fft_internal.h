@@ -7,17 +7,99 @@ namespace keel::fft::detail {
 
 inline constexpr usize kMaxFftLen = usize{1} << 30;
 inline constexpr usize kMaxStockhamStages = 32;
+inline constexpr usize kSixStepMinLen = 24576;
+inline constexpr usize kSixStepAnchorBlock = 32;
+inline constexpr usize kSixStepFineCount = 9; // indices 0..8 so fine[lanes] == w1^lanes for lanes in {1,2,4,8}
+inline constexpr usize kRfftAnchorShift = 6;
+inline constexpr usize kRfftAnchorBlock = usize{1} << kRfftAnchorShift; // 64
+inline constexpr usize kRfftFineCount = kRfftAnchorBlock + 32;          // 96 (overlap covers up to 32 SIMD lanes)
 
-// Exact mathematical constants for Radix-3, Radix-5, and Radix-8 butterflies
+// Exact mathematical constants for Radix-3, Radix-5, Radix-7, and Radix-8 butterflies
 inline constexpr f64 kSqrt2Over2 = 0.707106781186547524400844362104849039;
 inline constexpr f64 kSqrt3Over2 = 0.866025403784438646763723170752936183;
 inline constexpr f64 kCos2Pi5    = 0.309016994374947424102293417182819059;
 inline constexpr f64 kSin2Pi5    = 0.951056516295153572116439333379382143;
 inline constexpr f64 kCos4Pi5    = -0.809016994374947424102293417182819059;
 inline constexpr f64 kSin4Pi5    = 0.587785252292473129168705954639072768;
+inline constexpr f64 kCos2Pi7    = 0.623489801858733530525004884004239820;
+inline constexpr f64 kSin2Pi7    = 0.781831482468029808708444526674057750;
+inline constexpr f64 kCos4Pi7    = -0.222520933956314404288902564496794759;
+inline constexpr f64 kSin4Pi7    = 0.974927912181823607018131682993931217;
+inline constexpr f64 kCos6Pi7    = -0.900968867902419126236102319507445051;
+inline constexpr f64 kSin6Pi7    = 0.433883739117558120475768332848358755;
+
+// Exact first-quadrant `cos(m * pi / 32)` table (`m = 0..16`) generating all `N = 16, 32, 64` twiddles at compile time
+inline constexpr f64 kCosPi32Table[17] = {
+    1.0,
+    0.995184726672196886244836953109479922,
+    0.980785280403230449126182236134239037,
+    0.956940335732208864935797886980269969,
+    0.923879532511286756128183189396788287,
+    0.881921264348354949612915813660416905,
+    0.831469612302545237078788377617905757,
+    0.773010453362736960810906609758469811,
+    0.707106781186547524400844362104849039,
+    0.634393284163645498215171613932906450,
+    0.555570233019602224742830813948532874,
+    0.471396736825997648556387620905285267,
+    0.382683432365089771728459984030398867,
+    0.290284677254462367636192375896390286,
+    0.195090322016128267848284868477022241,
+    0.098017140329560601994195563888641846,
+    0.0,
+};
+
+[[nodiscard]] constexpr f64 root64_re(usize idx) noexcept {
+    const usize m = idx & 63;
+    if (m <= 16) return kCosPi32Table[m];
+    if (m <= 32) return -kCosPi32Table[32 - m];
+    if (m <= 48) return -kCosPi32Table[m - 32];
+    return kCosPi32Table[64 - m];
+}
+
+[[nodiscard]] constexpr f64 root64_im(usize idx) noexcept {
+    const usize m = idx & 63;
+    if (m == 0 || m == 32) return 0.0;
+    if (m <= 16) return -kCosPi32Table[16 - m];
+    if (m < 32)  return -kCosPi32Table[m - 16];
+    if (m <= 48) return kCosPi32Table[48 - m];
+    return kCosPi32Table[m - 48];
+}
+
+template <typename T>
+struct alignas(64) CodeletTwiddles {
+    T tw16_re[3][4]{};
+    T tw16_im[3][4]{};
+    T tw32_re[3][8]{};
+    T tw32_im[3][8]{};
+    T tw64_re[7][8]{};
+    T tw64_im[7][8]{};
+
+    constexpr CodeletTwiddles() noexcept {
+        for (usize p = 1; p < 4; ++p) {
+            for (usize k = 0; k < 4; ++k) {
+                tw16_re[p - 1][k] = as<T>(root64_re(4 * p * k));
+                tw16_im[p - 1][k] = as<T>(root64_im(4 * p * k));
+            }
+            for (usize k = 0; k < 8; ++k) {
+                tw32_re[p - 1][k] = as<T>(root64_re(2 * p * k));
+                tw32_im[p - 1][k] = as<T>(root64_im(2 * p * k));
+            }
+        }
+        for (usize p = 1; p < 8; ++p) {
+            for (usize k = 0; k < 8; ++k) {
+                tw64_re[p - 1][k] = as<T>(root64_re(p * k));
+                tw64_im[p - 1][k] = as<T>(root64_im(p * k));
+            }
+        }
+    }
+};
+
+template <typename T>
+inline constexpr CodeletTwiddles<T> kCodeletTw{};
 
 struct StockhamStage {
-    u8 radix = 0;       // 2, 3, 4, 5, or 8
+    u8 radix = 0;       // 2, 3, 4, 5, 7, or 8
     usize l = 1;        // inner contiguous length
     usize m = 1;        // outer group count: n == radix * l * m
     usize tw_off = 0;   // offset into plan's SoA stage twiddles ((radix - 1) * l entries when l > 1)
@@ -56,14 +138,26 @@ template <typename T>
     return (n >= 256) ? (aligned + kVecElems) : aligned;
 }
 
-// Checks whether `n` factors purely into `{2, 3, 5}` and builds the optimal Stockham stage list:
-// - Stage 0 (`l = 1`): picks radix in `{4, 2, 3, 5}` for native SIMD interleaved stores
-// - Subsequent power-of-2 factors: puts `4`/`2` before `8` so Radix-8 runs at large contiguous `l >= 4`
-// - Followed by factors of `3` and `5` at maximum contiguous `l`.
+// Checks whether `n` factors purely into `{2, 3, 5, 7}` and builds the minimal-pass Stockham stage list:
+// - Decomposes `2^c2` into strictly `ceil(c2 / 3)` stages using `{8, 4, 2}`:
+//     * `c2 % 3 == 0` -> `8, 8, ..., 8`
+//     * `c2 % 3 == 2` -> `4, 8, ..., 8`
+//     * `c2 % 3 == 1` -> `2` (when `c2 == 1`) or `4, 4, 8, ..., 8` (when `c2 >= 4`, keeping `l >= 4` SIMD-aligned)
+// - Followed by factors of `3`, `5`, and `7` at maximum contiguous `l`.
+[[nodiscard]] inline bool is_smooth_2357(usize n) noexcept {
+    if (n <= 1) return n == 1;
+    while ((n & 1) == 0) n >>= 1;
+    while (n % 3 == 0) n /= 3;
+    while (n % 5 == 0) n /= 5;
+    while (n % 7 == 0) n /= 7;
+    return n == 1;
+}
+
 [[nodiscard]] inline bool build_stockham_stages(usize n,
                                                 StockhamStage (&stages)[kMaxStockhamStages],
                                                 usize& stage_count,
-                                                usize& total_twiddles) noexcept {
+                                                usize& total_twiddles,
+                                                bool prefer_r8_first = false) noexcept {
     stage_count = 0;
     total_twiddles = 0;
     if (n <= 1) return true;
@@ -72,6 +166,7 @@ template <typename T>
     usize c2 = 0;
     usize c3 = 0;
     usize c5 = 0;
+    usize c7 = 0;
     while ((rem & 1) == 0) {
         rem >>= 1;
         ++c2;
@@ -84,6 +179,10 @@ template <typename T>
         rem /= 5;
         ++c5;
     }
+    while (rem % 7 == 0) {
+        rem /= 7;
+        ++c7;
+    }
     if (rem != 1) {
         return false;
     }
@@ -91,55 +190,41 @@ template <typename T>
     u8 radices[kMaxStockhamStages]{};
     usize rcount = 0;
 
-    if (n == 8) {
-        radices[rcount++] = 8;
-        c2 = 0;
-    } else {
-        // Pick Stage 0 (`l == 1`) with native SIMD interleave support (`4`, `2`, `3`, else `5`)
-        if (c2 >= 2) {
-            radices[rcount++] = 4;
-            c2 -= 2;
-        } else if (c2 == 1) {
-            radices[rcount++] = 2;
-            c2 = 0;
-        } else if (c3 >= 1) {
-            radices[rcount++] = 3;
-            --c3;
-        } else if (c5 >= 1) {
-            radices[rcount++] = 5;
-            --c5;
-        }
-
-        // Decompose remaining `2^c2` into `{2, 4}` followed by `8`s (minimizing total passes while keeping `l` large)
-        usize actual_r8 = 0;
-        usize rem2 = 0;
-        if (c2 > 0) {
-            actual_r8 = c2 / 3;
-            rem2 = c2 % 3;
-            if (rem2 == 1 && actual_r8 >= 1) {
-                --actual_r8;
-                rem2 += 3;
+    if (c2 > 0) {
+        const usize mod3 = c2 % 3;
+        if (mod3 == 0) {
+            const usize n8 = c2 / 3;
+            for (usize i = 0; i < n8; ++i) radices[rcount++] = 8;
+        } else if (mod3 == 2) {
+            const usize n8 = c2 / 3;
+            if (prefer_r8_first) {
+                for (usize i = 0; i < n8; ++i) radices[rcount++] = 8;
+                radices[rcount++] = 4;
+            } else {
+                radices[rcount++] = 4;
+                for (usize i = 0; i < n8; ++i) radices[rcount++] = 8;
+            }
+        } else {
+            if (c2 == 1) {
+                radices[rcount++] = 2;
+            } else {
+                const usize n8 = (c2 - 4) / 3;
+                if (prefer_r8_first) {
+                    for (usize i = 0; i < n8; ++i) radices[rcount++] = 8;
+                    radices[rcount++] = 4;
+                    radices[rcount++] = 4;
+                } else {
+                    radices[rcount++] = 4;
+                    radices[rcount++] = 4;
+                    for (usize i = 0; i < n8; ++i) radices[rcount++] = 8;
+                }
             }
         }
-        if ((rem2 & 1) != 0) {
-            radices[rcount++] = 2;
-            --rem2;
-        }
-        while (rem2 >= 2) {
-            radices[rcount++] = 4;
-            rem2 -= 2;
-        }
-        for (usize i = 0; i < actual_r8; ++i) {
-            radices[rcount++] = 8;
-        }
-
-        for (usize i = 0; i < c3; ++i) {
-            radices[rcount++] = 3;
-        }
-        for (usize i = 0; i < c5; ++i) {
-            radices[rcount++] = 5;
-        }
     }
+
+    for (usize i = 0; i < c3; ++i) radices[rcount++] = 3;
+    for (usize i = 0; i < c5; ++i) radices[rcount++] = 5;
+    for (usize i = 0; i < c7; ++i) radices[rcount++] = 7;
 
     usize l = 1;
     usize tw_cursor = 0;
@@ -161,29 +246,96 @@ template <typename T>
     return true;
 }
 
-// Smallest `{2, 3, 5}`-smooth number `>= min_len` divisible by 4 (ideal convolution length for Bluestein).
-[[nodiscard]] inline usize next_smooth_235_mul4(usize min_len) noexcept {
+// Smallest `{2, 3, 5, 7}`-smooth number `>= min_len` divisible by 4 (ideal convolution length for Bluestein).
+[[nodiscard]] inline usize next_smooth_2357_mul4(usize min_len) noexcept {
     if (min_len <= 4) return 4;
     usize best = Limits<usize>::kMax;
-    for (usize p5 = 1; p5 < best; ) {
-        for (usize p35 = p5; p35 < best; ) {
-            // Multiply by powers of 2 (at least 4) until >= min_len
-            if (p35 <= Limits<usize>::kMax / 4) {
-                usize cand = p35 * 4;
-                while (cand < min_len && cand <= Limits<usize>::kMax / 2) {
-                    cand *= 2;
+    for (usize p7 = 1; p7 < best; ) {
+        for (usize p57 = p7; p57 < best; ) {
+            for (usize p357 = p57; p357 < best; ) {
+                if (p357 <= Limits<usize>::kMax / 4) {
+                    usize cand = p357 * 4;
+                    while (cand < min_len && cand <= Limits<usize>::kMax / 2) {
+                        cand *= 2;
+                    }
+                    if (cand >= min_len && cand < best) {
+                        best = cand;
+                    }
                 }
-                if (cand >= min_len && cand < best) {
-                    best = cand;
-                }
+                if (p357 > Limits<usize>::kMax / 3) break;
+                p357 *= 3;
             }
-            if (p35 > Limits<usize>::kMax / 3) break;
-            p35 *= 3;
+            if (p57 > Limits<usize>::kMax / 5) break;
+            p57 *= 5;
         }
-        if (p5 > Limits<usize>::kMax / 5) break;
-        p5 *= 5;
+        if (p7 > Limits<usize>::kMax / 7) break;
+        p7 *= 7;
     }
     return best;
+}
+
+// Chooses balanced cache-friendly factors `n == n1 * n2` (`16 <= n1 <= n2`) for `{2, 3, 5, 7}`-smooth `n >= kSixStepMinLen`.
+// Prefers near-square splits (`n1 / n2` close to 1) with power-of-two multiples (`% 8 == 0` / `% 4 == 0`) on both axes.
+[[nodiscard]] inline bool choose_six_step_factors(usize n, usize& out_n1, usize& out_n2) noexcept {
+    if (n < kSixStepMinLen || !is_smooth_2357(n)) {
+        return false;
+    }
+
+    usize rem = n;
+    usize c2 = 0, c3 = 0, c5 = 0, c7 = 0;
+    while ((rem & 1) == 0) { rem >>= 1; ++c2; }
+    while (rem % 3 == 0) { rem /= 3; ++c3; }
+    while (rem % 5 == 0) { rem /= 5; ++c5; }
+    while (rem % 7 == 0) { rem /= 7; ++c7; }
+
+    usize best_n1 = 0;
+    usize best_n2 = 0;
+    f64 best_cost = 1.0e100;
+
+    usize v7 = 1;
+    for (usize i7 = 0; i7 <= c7; ++i7) {
+        usize v5 = v7;
+        for (usize i5 = 0; i5 <= c5; ++i5) {
+            usize v3 = v5;
+            for (usize i3 = 0; i3 <= c3; ++i3) {
+                usize d = v3;
+                for (usize i2 = 0; i2 <= c2; ++i2) {
+                    const usize q = n / d;
+                    if (d >= 16 && q >= d) {
+                        const f64 ratio = as<f64>(q) / as<f64>(d);
+                        f64 align_pen = 1.0;
+                        if ((d & 7) == 0 && (q & 7) == 0) {
+                            align_pen = 0.70;
+                        } else if ((d & 3) == 0 && (q & 3) == 0) {
+                            align_pen = 0.82;
+                        } else if ((d & 1) == 0 && (q & 1) == 0) {
+                            align_pen = 0.92;
+                        }
+                        if (d == q) {
+                            align_pen *= 0.90;
+                        }
+                        const f64 cost = ratio * align_pen;
+                        if (cost < best_cost) {
+                            best_cost = cost;
+                            best_n1 = d;
+                            best_n2 = q;
+                        }
+                    }
+                    if (i2 < c2) d <<= 1;
+                }
+                if (i3 < c3) v3 *= 3;
+            }
+            if (i5 < c5) v5 *= 5;
+        }
+        if (i7 < c7) v7 *= 7;
+    }
+
+    if (best_n1 == 0 || best_n2 == 0) {
+        return false;
+    }
+    out_n1 = best_n1;
+    out_n2 = best_n2;
+    return true;
 }
 
 template <typename T>
@@ -289,17 +441,61 @@ void bluestein_post_chirp_soa(const f32* u_re, const f32* u_im, usize n,
                               f32* dst_re, f32* dst_im) noexcept;
 
 void rfft_untwist(const f64* z_re, const f64* z_im, usize n,
-                  const f64* w_re, const f64* w_im, f64 scale,
+                  const f64* anchor_re, const f64* anchor_im,
+                  const f64* fine_re, const f64* fine_im, f64 scale,
                   c64* dst, bool write_conjugate_tail) noexcept;
 void rfft_untwist(const f32* z_re, const f32* z_im, usize n,
-                  const f32* w_re, const f32* w_im, f32 scale,
+                  const f32* anchor_re, const f32* anchor_im,
+                  const f32* fine_re, const f32* fine_im, f32 scale,
                   c32* dst, bool write_conjugate_tail) noexcept;
 
 void irfft_twist(const c64* half_src, usize n,
-                 const f64* w_re, const f64* w_im,
+                 const f64* anchor_re, const f64* anchor_im,
+                 const f64* fine_re, const f64* fine_im,
                  f64* z_re, f64* z_im) noexcept;
 void irfft_twist(const c32* half_src, usize n,
-                 const f32* w_re, const f32* w_im,
+                 const f32* anchor_re, const f32* anchor_im,
+                 const f32* fine_re, const f32* fine_im,
                  f32* z_re, f32* z_im) noexcept;
+
+// Range-sliced AoS RFFT untwist & IRFFT twist (`pair_beg .. pair_end` in `[0, (n/2 - 1)/2 + 1]`)
+// Enables zero-copy parallel untwist/twist directly on Six-Step AoS complex buffers.
+void rfft_untwist_aos_range(const c64* z, usize n,
+                            const f64* anchor_re, const f64* anchor_im,
+                            const f64* fine_re, const f64* fine_im, f64 scale,
+                            c64* dst, bool write_conjugate_tail,
+                            usize pair_beg, usize pair_end) noexcept;
+void rfft_untwist_aos_range(const c32* z, usize n,
+                            const f32* anchor_re, const f32* anchor_im,
+                            const f32* fine_re, const f32* fine_im, f32 scale,
+                            c32* dst, bool write_conjugate_tail,
+                            usize pair_beg, usize pair_end) noexcept;
+
+void irfft_twist_aos_range(const c64* half_src, usize n,
+                           const f64* anchor_re, const f64* anchor_im,
+                           const f64* fine_re, const f64* fine_im,
+                           c64* z, usize pair_beg, usize pair_end) noexcept;
+void irfft_twist_aos_range(const c32* half_src, usize n,
+                           const f32* anchor_re, const f32* anchor_im,
+                           const f32* fine_re, const f32* fine_im,
+                           c32* z, usize pair_beg, usize pair_end) noexcept;
+
+// SIMD-accelerated cache-blocked 2-D complex matrix/panel transpose (`[rows x cols]` -> `[cols x rows]`).
+void transpose_complex(const c64* src, usize src_ld,
+                       c64* dst, usize dst_ld,
+                       usize rows, usize cols) noexcept;
+void transpose_complex(const c32* src, usize src_ld,
+                       c32* dst, usize dst_ld,
+                       usize rows, usize cols) noexcept;
+
+// Fused Six-Step Phase-1 row twiddle multiply (`dst[k1] = src[k1] * exp(sign * 2*pi*i * n2 * k1 / N)`).
+void six_step_twiddle_mul_store(const c64* src, c64* dst, usize n1,
+                                const f64* anchor_re, const f64* anchor_im,
+                                const f64* fine_re, const f64* fine_im,
+                                FftDirection dir) noexcept;
+void six_step_twiddle_mul_store(const c32* src, c32* dst, usize n1,
+                                const f32* anchor_re, const f32* anchor_im,
+                                const f32* fine_re, const f32* fine_im,
+                                FftDirection dir) noexcept;
 
 } // namespace keel::fft::detail

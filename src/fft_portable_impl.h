@@ -123,6 +123,59 @@ inline void bfly5(T t0r, T t0i, T t1r, T t1i, T t2r, T t2i, T t3r, T t3i, T t4r,
 }
 
 template <typename T, bool Inverse>
+inline void bfly7(T t0r, T t0i, T t1r, T t1i, T t2r, T t2i, T t3r, T t3i,
+                  T t4r, T t4i, T t5r, T t5i, T t6r, T t6i,
+                  T& u0r, T& u0i, T& u1r, T& u1i, T& u2r, T& u2i, T& u3r, T& u3i,
+                  T& u4r, T& u4i, T& u5r, T& u5i, T& u6r, T& u6i) noexcept {
+    constexpr T c1 = as<T>(detail::kCos2Pi7);
+    constexpr T c2 = as<T>(detail::kCos4Pi7);
+    constexpr T c3 = as<T>(detail::kCos6Pi7);
+    constexpr T s1 = as<T>(detail::kSin2Pi7);
+    constexpr T s2 = as<T>(detail::kSin4Pi7);
+    constexpr T s3 = as<T>(detail::kSin6Pi7);
+
+    const T a1r = t1r + t6r, a1i = t1i + t6i;
+    const T a2r = t2r + t5r, a2i = t2i + t5i;
+    const T a3r = t3r + t4r, a3i = t3i + t4i;
+    const T b1r = t1r - t6r, b1i = t1i - t6i;
+    const T b2r = t2r - t5r, b2i = t2i - t5i;
+    const T b3r = t3r - t4r, b3i = t3i - t4i;
+
+    u0r = t0r + a1r + a2r + a3r;
+    u0i = t0i + a1i + a2i + a3i;
+
+    const T m1r = t0r + c1 * a1r + c2 * a2r + c3 * a3r;
+    const T m1i = t0i + c1 * a1i + c2 * a2i + c3 * a3i;
+    const T m2r = t0r + c2 * a1r + c3 * a2r + c1 * a3r;
+    const T m2i = t0i + c2 * a1i + c3 * a2i + c1 * a3i;
+    const T m3r = t0r + c3 * a1r + c1 * a2r + c2 * a3r;
+    const T m3i = t0i + c3 * a1i + c1 * a2i + c2 * a3i;
+
+    const T p1 = s1 * b1i + s2 * b2i + s3 * b3i;
+    const T q1 = s1 * b1r + s2 * b2r + s3 * b3r;
+    const T p2 = s2 * b1i - s3 * b2i - s1 * b3i;
+    const T q2 = s2 * b1r - s3 * b2r - s1 * b3r;
+    const T p3 = s3 * b1i - s1 * b2i + s2 * b3i;
+    const T q3 = s3 * b1r - s1 * b2r + s2 * b3r;
+
+    if constexpr (!Inverse) {
+        u1r = m1r + p1; u1i = m1i - q1;
+        u6r = m1r - p1; u6i = m1i + q1;
+        u2r = m2r + p2; u2i = m2i - q2;
+        u5r = m2r - p2; u5i = m2i + q2;
+        u3r = m3r + p3; u3i = m3i - q3;
+        u4r = m3r - p3; u4i = m3i + q3;
+    } else {
+        u1r = m1r - p1; u1i = m1i + q1;
+        u6r = m1r + p1; u6i = m1i - q1;
+        u2r = m2r - p2; u2i = m2i + q2;
+        u5r = m2r + p2; u5i = m2i - q2;
+        u3r = m3r - p3; u3i = m3i + q3;
+        u4r = m3r + p3; u4i = m3i - q3;
+    }
+}
+
+template <typename T, bool Inverse>
 inline void bfly8(T t0r, T t0i, T t1r, T t1i, T t2r, T t2i, T t3r, T t3i,
                   T t4r, T t4i, T t5r, T t5i, T t6r, T t6i, T t7r, T t7i,
                   T& u0r, T& u0i, T& u1r, T& u1i, T& u2r, T& u2i, T& u3r, T& u3i,
@@ -222,6 +275,21 @@ void small_codelet_dir(const Complex<T>* src, Complex<T>* dst, usize n, T scale)
         dst[4] = Complex<T>(u4r * scale, u4i * scale);
         return;
     }
+    if (n == 7) {
+        T u0r, u0i, u1r, u1i, u2r, u2i, u3r, u3i, u4r, u4i, u5r, u5i, u6r, u6i;
+        bfly7<T, Inverse>(src[0].re, src[0].im, src[1].re, src[1].im, src[2].re, src[2].im,
+                          src[3].re, src[3].im, src[4].re, src[4].im, src[5].re, src[5].im,
+                          src[6].re, src[6].im,
+                          u0r, u0i, u1r, u1i, u2r, u2i, u3r, u3i, u4r, u4i, u5r, u5i, u6r, u6i);
+        dst[0] = Complex<T>(u0r * scale, u0i * scale);
+        dst[1] = Complex<T>(u1r * scale, u1i * scale);
+        dst[2] = Complex<T>(u2r * scale, u2i * scale);
+        dst[3] = Complex<T>(u3r * scale, u3i * scale);
+        dst[4] = Complex<T>(u4r * scale, u4i * scale);
+        dst[5] = Complex<T>(u5r * scale, u5i * scale);
+        dst[6] = Complex<T>(u6r * scale, u6i * scale);
+        return;
+    }
     if (n == 8) {
         T u0r, u0i, u1r, u1i, u2r, u2i, u3r, u3i, u4r, u4i, u5r, u5i, u6r, u6i, u7r, u7i;
         bfly8<T, Inverse>(src[0].re, src[0].im, src[1].re, src[1].im,
@@ -241,21 +309,7 @@ void small_codelet_dir(const Complex<T>* src, Complex<T>* dst, usize n, T scale)
         return;
     }
     if (n == 16) {
-        // Compile-time constants for 16-point Radix-4 x Radix-4
-        constexpr T c1 = as<T>(0.923879532511286756128183189396788287);  // cos(pi/8)
-        constexpr T s1 = as<T>(0.382683432365089771728459984030398866);  // sin(pi/8)
-        constexpr T c2 = as<T>(detail::kSqrt2Over2);                     // cos(pi/4)
-        static constexpr T kWr[3][4] = {
-            {T(1), c1, c2, s1},
-            {T(1), c2, T(0), -c2},
-            {T(1), s1, -c2, -c1},
-        };
-        static constexpr T kWi[3][4] = {
-            {T(0), -s1, -c2, -c1},
-            {T(0), -c2, T(-1), -c2},
-            {T(0), -c1, -c2, s1},
-        };
-
+        const auto& tw = detail::kCodeletTw<T>;
         T yr[16], yi[16];
         for (usize m = 0; m < 4; ++m) {
             bfly4<T, Inverse>(src[m].re, src[m].im, src[m + 4].re, src[m + 4].im,
@@ -266,9 +320,9 @@ void small_codelet_dir(const Complex<T>* src, Complex<T>* dst, usize n, T scale)
         for (usize l = 0; l < 4; ++l) {
             const T t0r = yr[l], t0i = yi[l];
             T t1r, t1i, t2r, t2i, t3r, t3i;
-            tw_mul<T, Inverse>(yr[4 + l], yi[4 + l], kWr[0][l], kWi[0][l], t1r, t1i);
-            tw_mul<T, Inverse>(yr[8 + l], yi[8 + l], kWr[1][l], kWi[1][l], t2r, t2i);
-            tw_mul<T, Inverse>(yr[12 + l], yi[12 + l], kWr[2][l], kWi[2][l], t3r, t3i);
+            tw_mul<T, Inverse>(yr[4 + l], yi[4 + l], tw.tw16_re[0][l], tw.tw16_im[0][l], t1r, t1i);
+            tw_mul<T, Inverse>(yr[8 + l], yi[8 + l], tw.tw16_re[1][l], tw.tw16_im[1][l], t2r, t2i);
+            tw_mul<T, Inverse>(yr[12 + l], yi[12 + l], tw.tw16_re[2][l], tw.tw16_im[2][l], t3r, t3i);
             T u0r, u0i, u1r, u1i, u2r, u2i, u3r, u3i;
             bfly4<T, Inverse>(t0r, t0i, t1r, t1i, t2r, t2i, t3r, t3i,
                               u0r, u0i, u1r, u1i, u2r, u2i, u3r, u3i);
@@ -276,6 +330,66 @@ void small_codelet_dir(const Complex<T>* src, Complex<T>* dst, usize n, T scale)
             dst[4 + l]  = Complex<T>(u1r * scale, u1i * scale);
             dst[8 + l]  = Complex<T>(u2r * scale, u2i * scale);
             dst[12 + l] = Complex<T>(u3r * scale, u3i * scale);
+        }
+        return;
+    }
+    if (n == 32) {
+        const auto& tw = detail::kCodeletTw<T>;
+        T yr[32], yi[32];
+        for (usize j = 0; j < 4; ++j) {
+            bfly8<T, Inverse>(src[j].re, src[j].im, src[4 + j].re, src[4 + j].im,
+                              src[8 + j].re, src[8 + j].im, src[12 + j].re, src[12 + j].im,
+                              src[16 + j].re, src[16 + j].im, src[20 + j].re, src[20 + j].im,
+                              src[24 + j].re, src[24 + j].im, src[28 + j].re, src[28 + j].im,
+                              yr[8 * j + 0], yi[8 * j + 0], yr[8 * j + 1], yi[8 * j + 1],
+                              yr[8 * j + 2], yi[8 * j + 2], yr[8 * j + 3], yi[8 * j + 3],
+                              yr[8 * j + 4], yi[8 * j + 4], yr[8 * j + 5], yi[8 * j + 5],
+                              yr[8 * j + 6], yi[8 * j + 6], yr[8 * j + 7], yi[8 * j + 7]);
+        }
+        for (usize k = 0; k < 8; ++k) {
+            const T t0r = yr[k], t0i = yi[k];
+            T t1r, t1i, t2r, t2i, t3r, t3i;
+            tw_mul<T, Inverse>(yr[8 + k], yi[8 + k], tw.tw32_re[0][k], tw.tw32_im[0][k], t1r, t1i);
+            tw_mul<T, Inverse>(yr[16 + k], yi[16 + k], tw.tw32_re[1][k], tw.tw32_im[1][k], t2r, t2i);
+            tw_mul<T, Inverse>(yr[24 + k], yi[24 + k], tw.tw32_re[2][k], tw.tw32_im[2][k], t3r, t3i);
+            T u0r, u0i, u1r, u1i, u2r, u2i, u3r, u3i;
+            bfly4<T, Inverse>(t0r, t0i, t1r, t1i, t2r, t2i, t3r, t3i,
+                              u0r, u0i, u1r, u1i, u2r, u2i, u3r, u3i);
+            dst[k]      = Complex<T>(u0r * scale, u0i * scale);
+            dst[8 + k]  = Complex<T>(u1r * scale, u1i * scale);
+            dst[16 + k] = Complex<T>(u2r * scale, u2i * scale);
+            dst[24 + k] = Complex<T>(u3r * scale, u3i * scale);
+        }
+        return;
+    }
+    if (n == 64) {
+        const auto& tw = detail::kCodeletTw<T>;
+        T yr[64], yi[64];
+        for (usize j = 0; j < 8; ++j) {
+            bfly8<T, Inverse>(src[j].re, src[j].im, src[8 + j].re, src[8 + j].im,
+                              src[16 + j].re, src[16 + j].im, src[24 + j].re, src[24 + j].im,
+                              src[32 + j].re, src[32 + j].im, src[40 + j].re, src[40 + j].im,
+                              src[48 + j].re, src[48 + j].im, src[56 + j].re, src[56 + j].im,
+                              yr[8 * j + 0], yi[8 * j + 0], yr[8 * j + 1], yi[8 * j + 1],
+                              yr[8 * j + 2], yi[8 * j + 2], yr[8 * j + 3], yi[8 * j + 3],
+                              yr[8 * j + 4], yi[8 * j + 4], yr[8 * j + 5], yi[8 * j + 5],
+                              yr[8 * j + 6], yi[8 * j + 6], yr[8 * j + 7], yi[8 * j + 7]);
+        }
+        for (usize k = 0; k < 8; ++k) {
+            T tr[8], ti[8], ur[8], ui[8];
+            tr[0] = yr[k];
+            ti[0] = yi[k];
+            for (usize p = 1; p < 8; ++p) {
+                tw_mul<T, Inverse>(yr[8 * p + k], yi[8 * p + k],
+                                   tw.tw64_re[p - 1][k], tw.tw64_im[p - 1][k], tr[p], ti[p]);
+            }
+            bfly8<T, Inverse>(tr[0], ti[0], tr[1], ti[1], tr[2], ti[2], tr[3], ti[3],
+                              tr[4], ti[4], tr[5], ti[5], tr[6], ti[6], tr[7], ti[7],
+                              ur[0], ui[0], ur[1], ui[1], ur[2], ui[2], ur[3], ui[3],
+                              ur[4], ui[4], ur[5], ui[5], ur[6], ui[6], ur[7], ui[7]);
+            for (usize q = 0; q < 8; ++q) {
+                dst[8 * q + k] = Complex<T>(ur[q] * scale, ui[q] * scale);
+            }
         }
     }
 }
@@ -358,6 +472,20 @@ void stockham_stage0(const void* src_ptr, const T* src_im_opt,
                                   dst_re[5 * j + 2], dst_im[5 * j + 2],
                                   dst_re[5 * j + 3], dst_im[5 * j + 3],
                                   dst_re[5 * j + 4], dst_im[5 * j + 4]);
+            }
+            break;
+        case 7:
+            for (usize j = 0; j < m; ++j) {
+                T xr[7], xi[7], ur[7], ui[7];
+                for (usize p = 0; p < 7; ++p) load_in(p * m + j, xr[p], xi[p]);
+                bfly7<T, Inverse>(xr[0], xi[0], xr[1], xi[1], xr[2], xi[2], xr[3], xi[3],
+                                  xr[4], xi[4], xr[5], xi[5], xr[6], xi[6],
+                                  ur[0], ui[0], ur[1], ui[1], ur[2], ui[2], ur[3], ui[3],
+                                  ur[4], ui[4], ur[5], ui[5], ur[6], ui[6]);
+                for (usize q = 0; q < 7; ++q) {
+                    dst_re[7 * j + q] = ur[q];
+                    dst_im[7 * j + q] = ui[q];
+                }
             }
             break;
         case 8:
@@ -501,6 +629,35 @@ void stockham_stage_general(const T* src_re, const T* src_im,
                 }
             }
             break;
+        case 7:
+            for (usize j = 0; j < m; ++j) {
+                const usize in0 = j * l;
+                const usize out0 = (7 * j) * l;
+                for (usize k = 0; k < l; ++k) {
+                    T tr[7], ti[7], ur[7], ui[7];
+                    tr[0] = src_re[in0 + k];
+                    ti[0] = src_im[in0 + k];
+                    if (l > 1) {
+                        for (usize p = 1; p < 7; ++p) {
+                            tw_mul<T, Inverse>(src_re[in0 + p * step_in + k], src_im[in0 + p * step_in + k],
+                                               wr[(p - 1) * l + k], wi[(p - 1) * l + k], tr[p], ti[p]);
+                        }
+                    } else {
+                        for (usize p = 1; p < 7; ++p) {
+                            tr[p] = src_re[in0 + p * step_in + k];
+                            ti[p] = src_im[in0 + p * step_in + k];
+                        }
+                    }
+                    bfly7<T, Inverse>(tr[0], ti[0], tr[1], ti[1], tr[2], ti[2], tr[3], ti[3],
+                                      tr[4], ti[4], tr[5], ti[5], tr[6], ti[6],
+                                      ur[0], ui[0], ur[1], ui[1], ur[2], ui[2], ur[3], ui[3],
+                                      ur[4], ui[4], ur[5], ui[5], ur[6], ui[6]);
+                    for (usize q = 0; q < 7; ++q) {
+                        store_out(out0 + q * l + k, ur[q], ui[q]);
+                    }
+                }
+            }
+            break;
         case 8:
             for (usize j = 0; j < m; ++j) {
                 const usize in0 = j * l;
@@ -540,9 +697,20 @@ void stockham_exec_aos_dir(const Complex<T>* src, Complex<T>* dst,
                            const detail::StockhamStage* stages, usize stage_count,
                            const T* tw_re, const T* tw_im,
                            T* scratch_base, usize skew_stride, T scale) noexcept {
-    KEEL_ASSERT(stage_count >= 2);
+    if (stage_count == 0) {
+        dst[0] = Complex<T>(src[0].re * scale, src[0].im * scale);
+        return;
+    }
     T* re0 = scratch_base;
     T* im0 = scratch_base + skew_stride;
+    if (stage_count == 1) {
+        stockham_stage0<T, Inverse, true>(src, nullptr, re0, im0, stages[0].radix, stages[0].m);
+        const usize n = as<usize>(stages[0].radix) * stages[0].m;
+        for (usize i = 0; i < n; ++i) {
+            dst[i] = Complex<T>(re0[i] * scale, im0[i] * scale);
+        }
+        return;
+    }
     T* re1 = scratch_base + 2 * skew_stride;
     T* im1 = scratch_base + 3 * skew_stride;
 
@@ -761,7 +929,8 @@ void bluestein_post_chirp_soa(const T* u_re, const T* u_im, usize n,
 
 template <typename T, bool WriteConjugateTail>
 void rfft_untwist_body(const T* z_re, const T* z_im, usize n,
-                       const T* w_re, const T* w_im, T scale,
+                       const T* anchor_re, const T* anchor_im,
+                       const T* fine_re, const T* fine_im, T scale,
                        Complex<T>* dst) noexcept {
     const usize half = n >> 1;
     const T z0r = z_re[0];
@@ -782,7 +951,12 @@ void rfft_untwist_body(const T* z_re, const T* z_im, usize n,
         const T o_re = hs * (zki + zmi);
         const T o_im = hs * (zmr - zkr);
 
-        const T wr = w_re[k], wi = w_im[k];
+        const usize q = k >> detail::kRfftAnchorShift;
+        const usize r = k & (detail::kRfftAnchorBlock - 1);
+        const T ar = anchor_re[q], ai = anchor_im[q];
+        const T fr = fine_re[r], fi = fine_im[r];
+        const T wr = ar * fr - ai * fi;
+        const T wi = ar * fi + ai * fr;
         const T wor = wr * o_re - wi * o_im;
         const T woi = wr * o_im + wi * o_re;
 
@@ -807,7 +981,8 @@ void rfft_untwist_body(const T* z_re, const T* z_im, usize n,
 
 template <typename T>
 void irfft_twist_body(const Complex<T>* half_src, usize n,
-                      const T* w_re, const T* w_im,
+                      const T* anchor_re, const T* anchor_im,
+                      const T* fine_re, const T* fine_im,
                       T* z_re, T* z_im) noexcept {
     const usize half = n >> 1;
     const T x0 = half_src[0].re;
@@ -827,7 +1002,12 @@ void irfft_twist_body(const Complex<T>* half_src, usize n,
         const T ur = T(0.5) * (xkr - xmr);
         const T ui = T(0.5) * (xki + xmi);
 
-        const T wr = w_re[k], wi = w_im[k];
+        const usize q = k >> detail::kRfftAnchorShift;
+        const usize r = k & (detail::kRfftAnchorBlock - 1);
+        const T ar = anchor_re[q], ai = anchor_im[q];
+        const T fr = fine_re[r], fi = fine_im[r];
+        const T wr = ar * fr - ai * fi;
+        const T wi = ar * fi + ai * fr;
         const T qr = wi * ur - wr * ui;
         const T qi = wr * ur + wi * ui;
 
@@ -840,6 +1020,182 @@ void irfft_twist_body(const Complex<T>* half_src, usize n,
         const usize mid = half >> 1;
         z_re[mid] = half_src[mid].re;
         z_im[mid] = -half_src[mid].im;
+    }
+}
+
+template <typename T, bool WriteConjugateTail>
+void rfft_untwist_aos_range_body(const Complex<T>* z, usize n,
+                                 const T* anchor_re, const T* anchor_im,
+                                 const T* fine_re, const T* fine_im, T scale,
+                                 Complex<T>* dst, usize pair_beg, usize pair_end) noexcept {
+    const usize half = n >> 1;
+    const usize pairs = (half > 1) ? ((half - 1) >> 1) : 0;
+    if (pair_beg == 0) {
+        const T z0r = z[0].re;
+        const T z0i = z[0].im;
+        dst[0] = Complex<T>((z0r + z0i) * scale, T(0));
+        dst[half] = Complex<T>((z0r - z0i) * scale, T(0));
+    }
+    if (half <= 1) return;
+
+    const T hs = T(0.5) * scale;
+    const usize k_lo = (pair_beg < 1) ? usize{1} : pair_beg;
+    const usize k_hi = (pair_end > pairs + 1) ? (pairs + 1) : pair_end;
+
+    for (usize k = k_lo; k < k_hi; ++k) {
+        const usize m = half - k;
+        const T zkr = z[k].re, zki = z[k].im;
+        const T zmr = z[m].re, zmi = z[m].im;
+
+        const T er = hs * (zkr + zmr);
+        const T ei = hs * (zki - zmi);
+        const T o_re = hs * (zki + zmi);
+        const T o_im = hs * (zmr - zkr);
+
+        const usize q = k >> detail::kRfftAnchorShift;
+        const usize r = k & (detail::kRfftAnchorBlock - 1);
+        const T ar = anchor_re[q], ai = anchor_im[q];
+        const T fr = fine_re[r], fi = fine_im[r];
+        const T wr = ar * fr - ai * fi;
+        const T wi = ar * fi + ai * fr;
+        const T wor = wr * o_re - wi * o_im;
+        const T woi = wr * o_im + wi * o_re;
+
+        const Complex<T> xk(er + wor, ei + woi);
+        const Complex<T> xm(er - wor, woi - ei);
+        dst[k] = xk;
+        dst[m] = xm;
+        if constexpr (WriteConjugateTail) {
+            dst[n - k] = conj(xk);
+            dst[n - m] = conj(xm);
+        }
+    }
+
+    if ((half & 1) == 0 && pair_end > pairs) {
+        const usize mid = half >> 1;
+        const Complex<T> xmid(z[mid].re * scale, -z[mid].im * scale);
+        dst[mid] = xmid;
+        if constexpr (WriteConjugateTail) {
+            dst[n - mid] = conj(xmid);
+        }
+    }
+}
+
+template <typename T>
+void irfft_twist_aos_range_body(const Complex<T>* half_src, usize n,
+                                const T* anchor_re, const T* anchor_im,
+                                const T* fine_re, const T* fine_im,
+                                Complex<T>* z, usize pair_beg, usize pair_end) noexcept {
+    const usize half = n >> 1;
+    const usize pairs = (half > 1) ? ((half - 1) >> 1) : 0;
+    if (pair_beg == 0) {
+        const T x0 = half_src[0].re;
+        const T xh = half_src[half].re;
+        z[0] = Complex<T>(T(0.5) * (x0 + xh), T(0.5) * (x0 - xh));
+    }
+    if (half <= 1) return;
+
+    const usize k_lo = (pair_beg < 1) ? usize{1} : pair_beg;
+    const usize k_hi = (pair_end > pairs + 1) ? (pairs + 1) : pair_end;
+
+    for (usize k = k_lo; k < k_hi; ++k) {
+        const usize m = half - k;
+        const T xkr = half_src[k].re, xki = half_src[k].im;
+        const T xmr = half_src[m].re, xmi = half_src[m].im;
+
+        const T er = T(0.5) * (xkr + xmr);
+        const T ei = T(0.5) * (xki - xmi);
+        const T ur = T(0.5) * (xkr - xmr);
+        const T ui = T(0.5) * (xki + xmi);
+
+        const usize q = k >> detail::kRfftAnchorShift;
+        const usize r = k & (detail::kRfftAnchorBlock - 1);
+        const T ar = anchor_re[q], ai = anchor_im[q];
+        const T fr = fine_re[r], fi = fine_im[r];
+        const T wr = ar * fr - ai * fi;
+        const T wi = ar * fi + ai * fr;
+        const T qr = wi * ur - wr * ui;
+        const T qi = wr * ur + wi * ui;
+
+        z[k] = Complex<T>(er + qr, ei + qi);
+        z[m] = Complex<T>(er - qr, qi - ei);
+    }
+
+    if ((half & 1) == 0 && pair_end > pairs) {
+        const usize mid = half >> 1;
+        z[mid] = Complex<T>(half_src[mid].re, -half_src[mid].im);
+    }
+}
+
+template <typename Elem>
+void transpose_complex_portable(const Elem* src, usize src_ld,
+                                Elem* dst, usize dst_ld,
+                                usize rows, usize cols) noexcept {
+    constexpr usize kBlk = 8;
+    Elem tile[kBlk][kBlk];
+
+    const usize r_body = rows & ~(kBlk - 1);
+    const usize c_body = cols & ~(kBlk - 1);
+
+    for (usize r0 = 0; r0 < r_body; r0 += kBlk) {
+        for (usize c0 = 0; c0 < c_body; c0 += kBlk) {
+            for (usize r = 0; r < kBlk; ++r) {
+                const Elem* s_row = src + (r0 + r) * src_ld + c0;
+                for (usize c = 0; c < kBlk; ++c) {
+                    tile[c][r] = s_row[c];
+                }
+            }
+            for (usize c = 0; c < kBlk; ++c) {
+                Elem* d_row = dst + (c0 + c) * dst_ld + r0;
+                for (usize r = 0; r < kBlk; ++r) {
+                    d_row[r] = tile[c][r];
+                }
+            }
+        }
+        if (c_body < cols) {
+            for (usize r = r0; r < r0 + kBlk; ++r) {
+                const Elem* s_row = src + r * src_ld;
+                for (usize c = c_body; c < cols; ++c) {
+                    dst[c * dst_ld + r] = s_row[c];
+                }
+            }
+        }
+    }
+    if (r_body < rows) {
+        for (usize r = r_body; r < rows; ++r) {
+            const Elem* s_row = src + r * src_ld;
+            for (usize c = 0; c < cols; ++c) {
+                dst[c * dst_ld + r] = s_row[c];
+            }
+        }
+    }
+}
+
+template <typename T, bool Inverse>
+void six_step_twiddle_mul_store_dir(const Complex<T>* src, Complex<T>* dst, usize n1,
+                                    const T* anchor_re, const T* anchor_im,
+                                    const T* fine_re, const T* fine_im) noexcept {
+    constexpr usize kBlk = detail::kSixStepAnchorBlock;
+    const T sr = fine_re[1];
+    const T si = fine_im[1];
+    usize q = 0;
+    for (usize k0 = 0; k0 < n1; k0 += kBlk, ++q) {
+        const usize lim = (k0 + kBlk <= n1) ? (k0 + kBlk) : n1;
+        T wr = anchor_re[q];
+        T wi = anchor_im[q];
+        for (usize k = k0; k < lim; ++k) {
+            const T xr = src[k].re;
+            const T xi = src[k].im;
+            if constexpr (!Inverse) {
+                dst[k] = Complex<T>(xr * wr - xi * wi, xr * wi + xi * wr);
+            } else {
+                dst[k] = Complex<T>(xr * wr + xi * wi, xi * wr - xr * wi);
+            }
+            const T nwr = wr * sr - wi * si;
+            const T nwi = wr * si + wi * sr;
+            wr = nwr;
+            wi = nwi;
+        }
     }
 }
 
