@@ -87,8 +87,16 @@ template <typename R>
 bool try_load_fftw(FftwApi<R>& api, StringRef explicit_dir) {
     constexpr bool kIsFloat = IsSame<R, f32>;
     const StringRef sym_prefix = kIsFloat ? StringRef("fftwf_") : StringRef("fftw_");
-    const StringRef core_base = kIsFloat ? StringRef("libfftw3f") : StringRef("libfftw3");
-    const StringRef thr_base = kIsFloat ? StringRef("libfftw3f_threads") : StringRef("libfftw3_threads");
+    const StringRef core_bases[3] = {
+        kIsFloat ? StringRef("fftw3f") : StringRef("fftw3"),
+        kIsFloat ? StringRef("libfftw3f") : StringRef("libfftw3"),
+        kIsFloat ? StringRef("libfftw3f-3") : StringRef("libfftw3-3"),
+    };
+    const StringRef thr_bases[3] = {
+        kIsFloat ? StringRef("fftw3f_threads") : StringRef("fftw3_threads"),
+        kIsFloat ? StringRef("libfftw3f_threads") : StringRef("libfftw3_threads"),
+        kIsFloat ? StringRef("libfftw3f-3_threads") : StringRef("libfftw3-3_threads"),
+    };
 
     Array<String> dirs;
     if (!explicit_dir.empty()) {
@@ -106,16 +114,20 @@ bool try_load_fftw(FftwApi<R>& api, StringRef explicit_dir) {
 
     Array<String> core_candidates;
     for (usize d = 0; d < dirs.size(); ++d) {
-        for (usize s = 0; s < sizeof(suffixes) / sizeof(suffixes[0]); ++s) {
-            SmallString<256> fname;
-            format_into(fname, "{}{}", core_base, suffixes[s]);
-            core_candidates.push_back(path_join(dirs[d].as_ref(), fname.as_ref()));
+        for (usize b = 0; b < 3; ++b) {
+            for (usize s = 0; s < sizeof(suffixes) / sizeof(suffixes[0]); ++s) {
+                SmallString<256> fname;
+                format_into(fname, "{}{}", core_bases[b], suffixes[s]);
+                core_candidates.push_back(path_join(dirs[d].as_ref(), fname.as_ref()));
+            }
         }
     }
-    for (usize s = 0; s < sizeof(suffixes) / sizeof(suffixes[0]); ++s) {
-        SmallString<128> fname;
-        format_into(fname, "{}{}", core_base, suffixes[s]);
-        core_candidates.push_back(String(fname.as_ref()));
+    for (usize b = 0; b < 3; ++b) {
+        for (usize s = 0; s < sizeof(suffixes) / sizeof(suffixes[0]); ++s) {
+            SmallString<128> fname;
+            format_into(fname, "{}{}", core_bases[b], suffixes[s]);
+            core_candidates.push_back(String(fname.as_ref()));
+        }
     }
 
     for (usize i = 0; i < core_candidates.size(); ++i) {
@@ -156,7 +168,9 @@ bool try_load_fftw(FftwApi<R>& api, StringRef explicit_dir) {
     api.plan_with_nthreads = resolve_prefixed<decltype(api.plan_with_nthreads)>(api.core_lib, sym_prefix, "plan_with_nthreads");
     api.cleanup_threads = resolve_prefixed<decltype(api.cleanup_threads)>(api.core_lib, sym_prefix, "cleanup_threads");
 
-    if (!api.has_threads()) {
+    if (api.has_threads()) {
+        api.loaded_threads = String("combined");
+    } else {
         Array<String> thr_candidates;
         // Prefer same directory as loaded_core first
         StringRef full_core = api.loaded_core.as_ref();
@@ -166,23 +180,29 @@ bool try_load_fftw(FftwApi<R>& api, StringRef explicit_dir) {
         }
         StringRef core_parent = (slash > 1) ? full_core.substr(0, slash - 1) : StringRef{};
         if (!core_parent.empty()) {
-            for (usize s = 0; s < sizeof(suffixes) / sizeof(suffixes[0]); ++s) {
-                SmallString<256> fname;
-                format_into(fname, "{}{}", thr_base, suffixes[s]);
-                thr_candidates.push_back(path_join(core_parent, fname.as_ref()));
+            for (usize b = 0; b < 3; ++b) {
+                for (usize s = 0; s < sizeof(suffixes) / sizeof(suffixes[0]); ++s) {
+                    SmallString<256> fname;
+                    format_into(fname, "{}{}", thr_bases[b], suffixes[s]);
+                    thr_candidates.push_back(path_join(core_parent, fname.as_ref()));
+                }
             }
         }
         for (usize d = 0; d < dirs.size(); ++d) {
-            for (usize s = 0; s < sizeof(suffixes) / sizeof(suffixes[0]); ++s) {
-                SmallString<256> fname;
-                format_into(fname, "{}{}", thr_base, suffixes[s]);
-                thr_candidates.push_back(path_join(dirs[d].as_ref(), fname.as_ref()));
+            for (usize b = 0; b < 3; ++b) {
+                for (usize s = 0; s < sizeof(suffixes) / sizeof(suffixes[0]); ++s) {
+                    SmallString<256> fname;
+                    format_into(fname, "{}{}", thr_bases[b], suffixes[s]);
+                    thr_candidates.push_back(path_join(dirs[d].as_ref(), fname.as_ref()));
+                }
             }
         }
-        for (usize s = 0; s < sizeof(suffixes) / sizeof(suffixes[0]); ++s) {
-            SmallString<128> fname;
-            format_into(fname, "{}{}", thr_base, suffixes[s]);
-            thr_candidates.push_back(String(fname.as_ref()));
+        for (usize b = 0; b < 3; ++b) {
+            for (usize s = 0; s < sizeof(suffixes) / sizeof(suffixes[0]); ++s) {
+                SmallString<128> fname;
+                format_into(fname, "{}{}", thr_bases[b], suffixes[s]);
+                thr_candidates.push_back(String(fname.as_ref()));
+            }
         }
 
         for (usize i = 0; i < thr_candidates.size(); ++i) {
@@ -831,11 +851,11 @@ int main(int argc, char** argv) {
     println("CPU arch: {} | requested threads: {} | keel::fft active threads: {} | FFTW threads: {}",
             sys_cpu_arch(), threads, keel_thr, fftw_thr);
     println("FFTW f64: {} (threads: {})",
-            fw64.available() ? fw64.loaded_core.as_ref() : StringRef("not found"),
-            fw64.has_threads() ? fw64.loaded_threads.as_ref() : StringRef("none"));
+            fw64.available() ? path_basename(fw64.loaded_core.as_ref()) : StringRef("not found"),
+            fw64.has_threads() ? path_basename(fw64.loaded_threads.as_ref()) : StringRef("none"));
     println("FFTW f32: {} (threads: {})",
-            fw32.available() ? fw32.loaded_core.as_ref() : StringRef("not found"),
-            fw32.has_threads() ? fw32.loaded_threads.as_ref() : StringRef("none"));
+            fw32.available() ? path_basename(fw32.loaded_core.as_ref()) : StringRef("not found"),
+            fw32.has_threads() ? path_basename(fw32.loaded_threads.as_ref()) : StringRef("none"));
 
     const bool all = (suite == "all");
     if (all || suite == "c2c64") run_1d_c2c_suite<f64>(fw64, fftw_thr, with_measure);

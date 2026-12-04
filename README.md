@@ -1,6 +1,6 @@
 # keelcpp/fft
 
-Lightweight, high-performance C++20 Fast Fourier Transform library built on [`keelcpp/keel`](https://github.com/keelcpp/keel) (`>= 1.4.0`) under the `0BSD` license — full `f32`, `f64`, `c32`, `c64` support, Google Highway SIMD acceleration + physical-core SPMD multi-threading, deterministic zero-allocation real-time `Arena&` execution, zero STL or C stdlib headers in public API, and `-fno-exceptions -fno-rtti` compatibility.
+Lightweight, high-performance C++20 Fast Fourier Transform library built on [`keelcpp/keel`](https://github.com/keelcpp/keel) (`>= 1.5.3`) under the `0BSD` license — full `f32`, `f64`, `c32`, `c64` support, Google Highway SIMD acceleration + physical-core SPMD multi-threading, deterministic zero-allocation real-time `Arena&` execution, zero STL or C stdlib headers in public API, and `-fno-exceptions -fno-rtti` compatibility.
 
 ## SAST Tools
 
@@ -26,13 +26,29 @@ Lightweight, high-performance C++20 Fast Fourier Transform library built on [`ke
 
 Links as `keel::fft` (`find_package(keel_fft)` or `FetchContent`).
 
-## Build, Test & Benchmark
+## Benchmarks
+
+Head-to-head single-threaded and multi-threaded benchmarks against **PocketFFT** (`scipy.fft` / `numpy.fft`) and **FFTW 3.3.10** (`SSE2 + AVX + AVX2 + Combined Threads`):
+
+- **Latest reports:** [Windows x64 (`windows-x64.md`)](benchmarks/results/windows-x64.md) | [All results (`benchmarks/results/`)](benchmarks/results/)
+
+Reproduce locally (automatically fetches & caches PocketFFT and FFTW 3.3.10 in `build-bench/`, builds in `Release`, and writes `benchmarks/results/<os>-<arch>.md`):
+
+```powershell
+# Windows (cmd / PowerShell)
+scripts\windows\run_benchmarks.cmd
+```
 
 ```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DKEEL_FFT_BUILD_BENCHMARKS=ON
+# Linux
+./scripts/linux/run_benchmarks.sh
+```
+
+## Build & Test
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build --output-on-failure
 python3 tests/verify_reference.py build/test_fft
-./build/bench_fft
-./build/bench_vs_fftw --fftw-dir /path/to/fftw/lib --threads 0
 ```
