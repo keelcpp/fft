@@ -32,6 +32,13 @@ enum class FftAlgorithm : u8 {
     Bluestein = 2,
 };
 
+enum class DctKind : u8 {
+    Type1 = 1,
+    Type2 = 2,
+    Type3 = 3,
+    Type4 = 4,
+};
+
 namespace detail {
 
 template <typename T>
@@ -74,6 +81,17 @@ template <typename T>
     return (order == FftStorageOrder::ColMajor)
                ? detail::sat_mul(rows / 2 + 1, cols)
                : detail::sat_mul(rows, cols / 2 + 1);
+}
+
+// Total complex element count for a 3-D `rfft_3d` / `irfft_3d` buffer:
+// - `ColMajor`: `(d0 / 2 + 1) * d1 * d2` (contiguous `d0` axis is compressed)
+// - `RowMajor`: `d0 * d1 * (d2 / 2 + 1)` (contiguous `d2` axis is compressed)
+[[nodiscard]] constexpr usize rfft_3d_complex_count(
+    usize d0, usize d1, usize d2, FftStorageOrder order = FftStorageOrder::ColMajor) noexcept {
+    if (d0 == 0 || d1 == 0 || d2 == 0) return 0;
+    return (order == FftStorageOrder::ColMajor)
+               ? detail::sat_mul(d0 / 2 + 1, detail::sat_mul(d1, d2))
+               : detail::sat_mul(detail::sat_mul(d0, d1), d2 / 2 + 1);
 }
 
 // General strided batch layout for transforming N-D tensors along an arbitrary axis in a single call.
@@ -873,6 +891,603 @@ static_assert(IsNothrowMoveConstructible<FftPlan1DF32> && IsNothrowDestructible<
                                     Allocator* alloc = nullptr) {
     return irfft_2d(half_src, FftNormalization::Backward, dst, alloc);
 }
+
+// ============================================================================
+// Reusable 3-D FFT Plans & High-Level 3-D Transforms (Col-Major & Row-Major)
+// ============================================================================
+
+template <typename T>
+    requires(IsSame<T, f32> || IsSame<T, f64>)
+class FftPlan3DT {
+public:
+    using Real = T;
+    using ComplexType = Complex<T>;
+
+    FftPlan3DT() noexcept = default;
+    FftPlan3DT(const FftPlan3DT&) = delete;
+    FftPlan3DT& operator=(const FftPlan3DT&) = delete;
+
+    FftPlan3DT(FftPlan3DT&& other) noexcept
+        : m_impl(other.m_impl), m_alloc(other.m_alloc) {
+        other.m_impl = nullptr;
+        other.m_alloc = nullptr;
+    }
+
+    FftPlan3DT& operator=(FftPlan3DT&& other) noexcept {
+        if (this != &other) {
+            destroy();
+            m_impl = other.m_impl;
+            m_alloc = other.m_alloc;
+            other.m_impl = nullptr;
+            other.m_alloc = nullptr;
+        }
+        return *this;
+    }
+
+    ~FftPlan3DT() noexcept { destroy(); }
+
+    [[nodiscard]] static Result<FftPlan3DT> create(usize d0, usize d1, usize d2,
+                                                   Allocator* alloc = nullptr);
+
+    [[nodiscard]] Result<FftPlan3DT> clone(Allocator* alloc = nullptr) const;
+
+    [[nodiscard]] usize d0() const noexcept;
+    [[nodiscard]] usize d1() const noexcept;
+    [[nodiscard]] usize d2() const noexcept;
+    [[nodiscard]] usize extent(usize axis) const noexcept;
+    [[nodiscard]] StaticArray<usize, 3> shape() const noexcept;
+    [[nodiscard]] usize size() const noexcept;
+    [[nodiscard]] bool empty() const noexcept { return m_impl == nullptr; }
+    [[nodiscard]] usize scratch_bytes() const noexcept;
+    [[nodiscard]] Allocator* allocator() const noexcept { return m_alloc; }
+
+    // --- Deterministic Zero-Allocation `Arena&` Overloads (Column-Major `VolRef`) ---
+
+    [[nodiscard]] Error exec(VolRef<ComplexType> src, FftDirection dir, FftNormalization norm,
+                             MutVolRef<ComplexType> dst, Arena& scratch) const noexcept;
+    [[nodiscard]] Error exec(VolRef<ComplexType> src, FftDirection dir,
+                             MutVolRef<ComplexType> dst, Arena& scratch) const noexcept {
+        return exec(src, dir, FftNormalization::Backward, dst, scratch);
+    }
+    [[nodiscard]] Error exec(VolRef<ComplexType> src, MutVolRef<ComplexType> dst,
+                             Arena& scratch) const noexcept {
+        return exec(src, FftDirection::Forward, FftNormalization::Backward, dst, scratch);
+    }
+
+    [[nodiscard]] Error exec_inplace(MutVolRef<ComplexType> buf, FftDirection dir,
+                                     FftNormalization norm, Arena& scratch) const noexcept {
+        return exec(buf.as_ref(), dir, norm, buf, scratch);
+    }
+    [[nodiscard]] Error exec_inplace(MutVolRef<ComplexType> buf, FftDirection dir,
+                                     Arena& scratch) const noexcept {
+        return exec(buf.as_ref(), dir, FftNormalization::Backward, buf, scratch);
+    }
+    [[nodiscard]] Error exec_inplace(MutVolRef<ComplexType> buf, Arena& scratch) const noexcept {
+        return exec(buf.as_ref(), FftDirection::Forward, FftNormalization::Backward, buf, scratch);
+    }
+
+    [[nodiscard]] Error exec_rfft(VolRef<Real> src, FftNormalization norm,
+                                  MutVolRef<ComplexType> half_dst, Arena& scratch) const noexcept;
+    [[nodiscard]] Error exec_rfft(VolRef<Real> src, MutVolRef<ComplexType> half_dst,
+                                  Arena& scratch) const noexcept {
+        return exec_rfft(src, FftNormalization::Backward, half_dst, scratch);
+    }
+
+    [[nodiscard]] Error exec_irfft(VolRef<ComplexType> half_src, FftNormalization norm,
+                                   MutVolRef<Real> dst, Arena& scratch) const noexcept;
+    [[nodiscard]] Error exec_irfft(VolRef<ComplexType> half_src, MutVolRef<Real> dst,
+                                   Arena& scratch) const noexcept {
+        return exec_irfft(half_src, FftNormalization::Backward, dst, scratch);
+    }
+
+    // --- Deterministic Zero-Allocation `Arena&` Overloads (Row-Major `RowVolRef`) ---
+
+    [[nodiscard]] Error exec(RowVolRef<ComplexType> src, FftDirection dir, FftNormalization norm,
+                             MutRowVolRef<ComplexType> dst, Arena& scratch) const noexcept;
+    [[nodiscard]] Error exec(RowVolRef<ComplexType> src, FftDirection dir,
+                             MutRowVolRef<ComplexType> dst, Arena& scratch) const noexcept {
+        return exec(src, dir, FftNormalization::Backward, dst, scratch);
+    }
+    [[nodiscard]] Error exec(RowVolRef<ComplexType> src, MutRowVolRef<ComplexType> dst,
+                             Arena& scratch) const noexcept {
+        return exec(src, FftDirection::Forward, FftNormalization::Backward, dst, scratch);
+    }
+
+    [[nodiscard]] Error exec_inplace(MutRowVolRef<ComplexType> buf, FftDirection dir,
+                                     FftNormalization norm, Arena& scratch) const noexcept {
+        return exec(buf.as_ref(), dir, norm, buf, scratch);
+    }
+    [[nodiscard]] Error exec_inplace(MutRowVolRef<ComplexType> buf, FftDirection dir,
+                                     Arena& scratch) const noexcept {
+        return exec(buf.as_ref(), dir, FftNormalization::Backward, buf, scratch);
+    }
+    [[nodiscard]] Error exec_inplace(MutRowVolRef<ComplexType> buf, Arena& scratch) const noexcept {
+        return exec(buf.as_ref(), FftDirection::Forward, FftNormalization::Backward, buf, scratch);
+    }
+
+    [[nodiscard]] Error exec_rfft(RowVolRef<Real> src, FftNormalization norm,
+                                  MutRowVolRef<ComplexType> half_dst, Arena& scratch) const noexcept;
+    [[nodiscard]] Error exec_rfft(RowVolRef<Real> src, MutRowVolRef<ComplexType> half_dst,
+                                  Arena& scratch) const noexcept {
+        return exec_rfft(src, FftNormalization::Backward, half_dst, scratch);
+    }
+
+    [[nodiscard]] Error exec_irfft(RowVolRef<ComplexType> half_src, FftNormalization norm,
+                                   MutRowVolRef<Real> dst, Arena& scratch) const noexcept;
+    [[nodiscard]] Error exec_irfft(RowVolRef<ComplexType> half_src, MutRowVolRef<Real> dst,
+                                   Arena& scratch) const noexcept {
+        return exec_irfft(half_src, FftNormalization::Backward, dst, scratch);
+    }
+
+    // --- Convenience Thread-Aware `Allocator*` Overloads (Column-Major `VolRef`) ---
+
+    [[nodiscard]] Error exec(VolRef<ComplexType> src, FftDirection dir, FftNormalization norm,
+                             MutVolRef<ComplexType> dst, Allocator* alloc = nullptr) const;
+    [[nodiscard]] Error exec(VolRef<ComplexType> src, FftDirection dir,
+                             MutVolRef<ComplexType> dst, Allocator* alloc = nullptr) const {
+        return exec(src, dir, FftNormalization::Backward, dst, alloc);
+    }
+    [[nodiscard]] Error exec(VolRef<ComplexType> src, MutVolRef<ComplexType> dst,
+                             Allocator* alloc = nullptr) const {
+        return exec(src, FftDirection::Forward, FftNormalization::Backward, dst, alloc);
+    }
+
+    [[nodiscard]] Error exec_inplace(MutVolRef<ComplexType> buf,
+                                     FftDirection dir = FftDirection::Forward,
+                                     FftNormalization norm = FftNormalization::Backward,
+                                     Allocator* alloc = nullptr) const {
+        return exec(buf.as_ref(), dir, norm, buf, alloc);
+    }
+
+    [[nodiscard]] Error exec_rfft(VolRef<Real> src, FftNormalization norm,
+                                  MutVolRef<ComplexType> half_dst, Allocator* alloc = nullptr) const;
+    [[nodiscard]] Error exec_rfft(VolRef<Real> src, MutVolRef<ComplexType> half_dst,
+                                  Allocator* alloc = nullptr) const {
+        return exec_rfft(src, FftNormalization::Backward, half_dst, alloc);
+    }
+
+    [[nodiscard]] Error exec_irfft(VolRef<ComplexType> half_src, FftNormalization norm,
+                                   MutVolRef<Real> dst, Allocator* alloc = nullptr) const;
+    [[nodiscard]] Error exec_irfft(VolRef<ComplexType> half_src, MutVolRef<Real> dst,
+                                   Allocator* alloc = nullptr) const {
+        return exec_irfft(half_src, FftNormalization::Backward, dst, alloc);
+    }
+
+    // --- Convenience Thread-Aware `Allocator*` Overloads (Row-Major `RowVolRef`) ---
+
+    [[nodiscard]] Error exec(RowVolRef<ComplexType> src, FftDirection dir, FftNormalization norm,
+                             MutRowVolRef<ComplexType> dst, Allocator* alloc = nullptr) const;
+    [[nodiscard]] Error exec(RowVolRef<ComplexType> src, FftDirection dir,
+                             MutRowVolRef<ComplexType> dst, Allocator* alloc = nullptr) const {
+        return exec(src, dir, FftNormalization::Backward, dst, alloc);
+    }
+    [[nodiscard]] Error exec(RowVolRef<ComplexType> src, MutRowVolRef<ComplexType> dst,
+                             Allocator* alloc = nullptr) const {
+        return exec(src, FftDirection::Forward, FftNormalization::Backward, dst, alloc);
+    }
+
+    [[nodiscard]] Error exec_inplace(MutRowVolRef<ComplexType> buf,
+                                     FftDirection dir = FftDirection::Forward,
+                                     FftNormalization norm = FftNormalization::Backward,
+                                     Allocator* alloc = nullptr) const {
+        return exec(buf.as_ref(), dir, norm, buf, alloc);
+    }
+
+    [[nodiscard]] Error exec_rfft(RowVolRef<Real> src, FftNormalization norm,
+                                  MutRowVolRef<ComplexType> half_dst, Allocator* alloc = nullptr) const;
+    [[nodiscard]] Error exec_rfft(RowVolRef<Real> src, MutRowVolRef<ComplexType> half_dst,
+                                  Allocator* alloc = nullptr) const {
+        return exec_rfft(src, FftNormalization::Backward, half_dst, alloc);
+    }
+
+    [[nodiscard]] Error exec_irfft(RowVolRef<ComplexType> half_src, FftNormalization norm,
+                                   MutRowVolRef<Real> dst, Allocator* alloc = nullptr) const;
+    [[nodiscard]] Error exec_irfft(RowVolRef<ComplexType> half_src, MutRowVolRef<Real> dst,
+                                   Allocator* alloc = nullptr) const {
+        return exec_irfft(half_src, FftNormalization::Backward, dst, alloc);
+    }
+
+private:
+    struct Impl;
+    explicit FftPlan3DT(Impl* impl, Allocator* alloc) noexcept : m_impl(impl), m_alloc(alloc) {}
+    void destroy() noexcept;
+
+    Impl* m_impl = nullptr;
+    Allocator* m_alloc = nullptr;
+};
+
+extern template class FftPlan3DT<f64>;
+extern template class FftPlan3DT<f32>;
+
+using FftPlan3D = FftPlan3DT<f64>;
+using FftPlan3DF32 = FftPlan3DT<f32>;
+
+static_assert(IsNothrowMoveConstructible<FftPlan3D> && IsNothrowDestructible<FftPlan3D>);
+static_assert(IsNothrowMoveConstructible<FftPlan3DF32> && IsNothrowDestructible<FftPlan3DF32>);
+
+// --- High-Level 3-D Transforms: Column-Major (`VolRef` / `MutVolRef`) f64 ---
+[[nodiscard]] Error fft_3d(VolRef<c64> src, FftDirection dir, FftNormalization norm,
+                           MutVolRef<c64> dst, Allocator* alloc = nullptr);
+[[nodiscard]] Error fft_3d(VolRef<c64> src, FftDirection dir, FftNormalization norm,
+                           MutVolRef<c64> dst, Arena& scratch);
+[[nodiscard]] inline Error fft_3d(VolRef<c64> src, FftDirection dir, MutVolRef<c64> dst,
+                                  Allocator* alloc = nullptr) {
+    return fft_3d(src, dir, FftNormalization::Backward, dst, alloc);
+}
+[[nodiscard]] inline Error fft_3d(VolRef<c64> src, MutVolRef<c64> dst,
+                                  Allocator* alloc = nullptr) {
+    return fft_3d(src, FftDirection::Forward, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] inline Error ifft_3d(VolRef<c64> src, FftNormalization norm, MutVolRef<c64> dst,
+                                   Allocator* alloc = nullptr) {
+    return fft_3d(src, FftDirection::Inverse, norm, dst, alloc);
+}
+[[nodiscard]] inline Error ifft_3d(VolRef<c64> src, FftNormalization norm, MutVolRef<c64> dst,
+                                   Arena& scratch) {
+    return fft_3d(src, FftDirection::Inverse, norm, dst, scratch);
+}
+[[nodiscard]] inline Error ifft_3d(VolRef<c64> src, MutVolRef<c64> dst,
+                                   Allocator* alloc = nullptr) {
+    return fft_3d(src, FftDirection::Inverse, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] inline Error fft_3d_inplace(MutVolRef<c64> buf,
+                                          FftNormalization norm = FftNormalization::Backward,
+                                          Allocator* alloc = nullptr) {
+    return fft_3d(buf.as_ref(), FftDirection::Forward, norm, buf, alloc);
+}
+[[nodiscard]] inline Error fft_3d_inplace(MutVolRef<c64> buf, FftNormalization norm, Arena& scratch) {
+    return fft_3d(buf.as_ref(), FftDirection::Forward, norm, buf, scratch);
+}
+[[nodiscard]] inline Error ifft_3d_inplace(MutVolRef<c64> buf,
+                                           FftNormalization norm = FftNormalization::Backward,
+                                           Allocator* alloc = nullptr) {
+    return fft_3d(buf.as_ref(), FftDirection::Inverse, norm, buf, alloc);
+}
+[[nodiscard]] inline Error ifft_3d_inplace(MutVolRef<c64> buf, FftNormalization norm, Arena& scratch) {
+    return fft_3d(buf.as_ref(), FftDirection::Inverse, norm, buf, scratch);
+}
+
+[[nodiscard]] Error rfft_3d(VolRef<f64> src, FftNormalization norm, MutVolRef<c64> half_dst,
+                            Allocator* alloc = nullptr);
+[[nodiscard]] Error rfft_3d(VolRef<f64> src, FftNormalization norm, MutVolRef<c64> half_dst,
+                            Arena& scratch);
+[[nodiscard]] inline Error rfft_3d(VolRef<f64> src, MutVolRef<c64> half_dst,
+                                   Allocator* alloc = nullptr) {
+    return rfft_3d(src, FftNormalization::Backward, half_dst, alloc);
+}
+
+[[nodiscard]] Error irfft_3d(VolRef<c64> half_src, FftNormalization norm, MutVolRef<f64> dst,
+                             Allocator* alloc = nullptr);
+[[nodiscard]] Error irfft_3d(VolRef<c64> half_src, FftNormalization norm, MutVolRef<f64> dst,
+                             Arena& scratch);
+[[nodiscard]] inline Error irfft_3d(VolRef<c64> half_src, MutVolRef<f64> dst,
+                                    Allocator* alloc = nullptr) {
+    return irfft_3d(half_src, FftNormalization::Backward, dst, alloc);
+}
+
+// --- High-Level 3-D Transforms: Row-Major (`RowVolRef` / `MutRowVolRef`) f64 ---
+[[nodiscard]] Error fft_3d(RowVolRef<c64> src, FftDirection dir, FftNormalization norm,
+                           MutRowVolRef<c64> dst, Allocator* alloc = nullptr);
+[[nodiscard]] Error fft_3d(RowVolRef<c64> src, FftDirection dir, FftNormalization norm,
+                           MutRowVolRef<c64> dst, Arena& scratch);
+[[nodiscard]] inline Error fft_3d(RowVolRef<c64> src, FftDirection dir, MutRowVolRef<c64> dst,
+                                  Allocator* alloc = nullptr) {
+    return fft_3d(src, dir, FftNormalization::Backward, dst, alloc);
+}
+[[nodiscard]] inline Error fft_3d(RowVolRef<c64> src, MutRowVolRef<c64> dst,
+                                  Allocator* alloc = nullptr) {
+    return fft_3d(src, FftDirection::Forward, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] inline Error ifft_3d(RowVolRef<c64> src, FftNormalization norm, MutRowVolRef<c64> dst,
+                                   Allocator* alloc = nullptr) {
+    return fft_3d(src, FftDirection::Inverse, norm, dst, alloc);
+}
+[[nodiscard]] inline Error ifft_3d(RowVolRef<c64> src, FftNormalization norm, MutRowVolRef<c64> dst,
+                                   Arena& scratch) {
+    return fft_3d(src, FftDirection::Inverse, norm, dst, scratch);
+}
+[[nodiscard]] inline Error ifft_3d(RowVolRef<c64> src, MutRowVolRef<c64> dst,
+                                   Allocator* alloc = nullptr) {
+    return fft_3d(src, FftDirection::Inverse, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] inline Error fft_3d_inplace(MutRowVolRef<c64> buf,
+                                          FftNormalization norm = FftNormalization::Backward,
+                                          Allocator* alloc = nullptr) {
+    return fft_3d(buf.as_ref(), FftDirection::Forward, norm, buf, alloc);
+}
+[[nodiscard]] inline Error fft_3d_inplace(MutRowVolRef<c64> buf, FftNormalization norm, Arena& scratch) {
+    return fft_3d(buf.as_ref(), FftDirection::Forward, norm, buf, scratch);
+}
+[[nodiscard]] inline Error ifft_3d_inplace(MutRowVolRef<c64> buf,
+                                           FftNormalization norm = FftNormalization::Backward,
+                                           Allocator* alloc = nullptr) {
+    return fft_3d(buf.as_ref(), FftDirection::Inverse, norm, buf, alloc);
+}
+[[nodiscard]] inline Error ifft_3d_inplace(MutRowVolRef<c64> buf, FftNormalization norm, Arena& scratch) {
+    return fft_3d(buf.as_ref(), FftDirection::Inverse, norm, buf, scratch);
+}
+
+[[nodiscard]] Error rfft_3d(RowVolRef<f64> src, FftNormalization norm, MutRowVolRef<c64> half_dst,
+                            Allocator* alloc = nullptr);
+[[nodiscard]] Error rfft_3d(RowVolRef<f64> src, FftNormalization norm, MutRowVolRef<c64> half_dst,
+                            Arena& scratch);
+[[nodiscard]] inline Error rfft_3d(RowVolRef<f64> src, MutRowVolRef<c64> half_dst,
+                                   Allocator* alloc = nullptr) {
+    return rfft_3d(src, FftNormalization::Backward, half_dst, alloc);
+}
+
+[[nodiscard]] Error irfft_3d(RowVolRef<c64> half_src, FftNormalization norm, MutRowVolRef<f64> dst,
+                             Allocator* alloc = nullptr);
+[[nodiscard]] Error irfft_3d(RowVolRef<c64> half_src, FftNormalization norm, MutRowVolRef<f64> dst,
+                             Arena& scratch);
+[[nodiscard]] inline Error irfft_3d(RowVolRef<c64> half_src, MutRowVolRef<f64> dst,
+                                    Allocator* alloc = nullptr) {
+    return irfft_3d(half_src, FftNormalization::Backward, dst, alloc);
+}
+
+// --- High-Level 3-D Transforms: Column-Major (`VolRef` / `MutVolRef`) f32 ---
+[[nodiscard]] Error fft_3d(VolRef<c32> src, FftDirection dir, FftNormalization norm,
+                           MutVolRef<c32> dst, Allocator* alloc = nullptr);
+[[nodiscard]] Error fft_3d(VolRef<c32> src, FftDirection dir, FftNormalization norm,
+                           MutVolRef<c32> dst, Arena& scratch);
+[[nodiscard]] inline Error fft_3d(VolRef<c32> src, FftDirection dir, MutVolRef<c32> dst,
+                                  Allocator* alloc = nullptr) {
+    return fft_3d(src, dir, FftNormalization::Backward, dst, alloc);
+}
+[[nodiscard]] inline Error fft_3d(VolRef<c32> src, MutVolRef<c32> dst,
+                                  Allocator* alloc = nullptr) {
+    return fft_3d(src, FftDirection::Forward, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] inline Error ifft_3d(VolRef<c32> src, FftNormalization norm, MutVolRef<c32> dst,
+                                   Allocator* alloc = nullptr) {
+    return fft_3d(src, FftDirection::Inverse, norm, dst, alloc);
+}
+[[nodiscard]] inline Error ifft_3d(VolRef<c32> src, FftNormalization norm, MutVolRef<c32> dst,
+                                   Arena& scratch) {
+    return fft_3d(src, FftDirection::Inverse, norm, dst, scratch);
+}
+[[nodiscard]] inline Error ifft_3d(VolRef<c32> src, MutVolRef<c32> dst,
+                                   Allocator* alloc = nullptr) {
+    return fft_3d(src, FftDirection::Inverse, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] inline Error fft_3d_inplace(MutVolRef<c32> buf,
+                                          FftNormalization norm = FftNormalization::Backward,
+                                          Allocator* alloc = nullptr) {
+    return fft_3d(buf.as_ref(), FftDirection::Forward, norm, buf, alloc);
+}
+[[nodiscard]] inline Error fft_3d_inplace(MutVolRef<c32> buf, FftNormalization norm, Arena& scratch) {
+    return fft_3d(buf.as_ref(), FftDirection::Forward, norm, buf, scratch);
+}
+[[nodiscard]] inline Error ifft_3d_inplace(MutVolRef<c32> buf,
+                                           FftNormalization norm = FftNormalization::Backward,
+                                           Allocator* alloc = nullptr) {
+    return fft_3d(buf.as_ref(), FftDirection::Inverse, norm, buf, alloc);
+}
+[[nodiscard]] inline Error ifft_3d_inplace(MutVolRef<c32> buf, FftNormalization norm, Arena& scratch) {
+    return fft_3d(buf.as_ref(), FftDirection::Inverse, norm, buf, scratch);
+}
+
+[[nodiscard]] Error rfft_3d(VolRef<f32> src, FftNormalization norm, MutVolRef<c32> half_dst,
+                            Allocator* alloc = nullptr);
+[[nodiscard]] Error rfft_3d(VolRef<f32> src, FftNormalization norm, MutVolRef<c32> half_dst,
+                            Arena& scratch);
+[[nodiscard]] inline Error rfft_3d(VolRef<f32> src, MutVolRef<c32> half_dst,
+                                   Allocator* alloc = nullptr) {
+    return rfft_3d(src, FftNormalization::Backward, half_dst, alloc);
+}
+
+[[nodiscard]] Error irfft_3d(VolRef<c32> half_src, FftNormalization norm, MutVolRef<f32> dst,
+                             Allocator* alloc = nullptr);
+[[nodiscard]] Error irfft_3d(VolRef<c32> half_src, FftNormalization norm, MutVolRef<f32> dst,
+                             Arena& scratch);
+[[nodiscard]] inline Error irfft_3d(VolRef<c32> half_src, MutVolRef<f32> dst,
+                                    Allocator* alloc = nullptr) {
+    return irfft_3d(half_src, FftNormalization::Backward, dst, alloc);
+}
+
+// --- High-Level 3-D Transforms: Row-Major (`RowVolRef` / `MutRowVolRef`) f32 ---
+[[nodiscard]] Error fft_3d(RowVolRef<c32> src, FftDirection dir, FftNormalization norm,
+                           MutRowVolRef<c32> dst, Allocator* alloc = nullptr);
+[[nodiscard]] Error fft_3d(RowVolRef<c32> src, FftDirection dir, FftNormalization norm,
+                           MutRowVolRef<c32> dst, Arena& scratch);
+[[nodiscard]] inline Error fft_3d(RowVolRef<c32> src, FftDirection dir, MutRowVolRef<c32> dst,
+                                  Allocator* alloc = nullptr) {
+    return fft_3d(src, dir, FftNormalization::Backward, dst, alloc);
+}
+[[nodiscard]] inline Error fft_3d(RowVolRef<c32> src, MutRowVolRef<c32> dst,
+                                  Allocator* alloc = nullptr) {
+    return fft_3d(src, FftDirection::Forward, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] inline Error ifft_3d(RowVolRef<c32> src, FftNormalization norm, MutRowVolRef<c32> dst,
+                                   Allocator* alloc = nullptr) {
+    return fft_3d(src, FftDirection::Inverse, norm, dst, alloc);
+}
+[[nodiscard]] inline Error ifft_3d(RowVolRef<c32> src, FftNormalization norm, MutRowVolRef<c32> dst,
+                                   Arena& scratch) {
+    return fft_3d(src, FftDirection::Inverse, norm, dst, scratch);
+}
+[[nodiscard]] inline Error ifft_3d(RowVolRef<c32> src, MutRowVolRef<c32> dst,
+                                   Allocator* alloc = nullptr) {
+    return fft_3d(src, FftDirection::Inverse, FftNormalization::Backward, dst, alloc);
+}
+
+[[nodiscard]] inline Error fft_3d_inplace(MutRowVolRef<c32> buf,
+                                          FftNormalization norm = FftNormalization::Backward,
+                                          Allocator* alloc = nullptr) {
+    return fft_3d(buf.as_ref(), FftDirection::Forward, norm, buf, alloc);
+}
+[[nodiscard]] inline Error fft_3d_inplace(MutRowVolRef<c32> buf, FftNormalization norm, Arena& scratch) {
+    return fft_3d(buf.as_ref(), FftDirection::Forward, norm, buf, scratch);
+}
+[[nodiscard]] inline Error ifft_3d_inplace(MutRowVolRef<c32> buf,
+                                           FftNormalization norm = FftNormalization::Backward,
+                                           Allocator* alloc = nullptr) {
+    return fft_3d(buf.as_ref(), FftDirection::Inverse, norm, buf, alloc);
+}
+[[nodiscard]] inline Error ifft_3d_inplace(MutRowVolRef<c32> buf, FftNormalization norm, Arena& scratch) {
+    return fft_3d(buf.as_ref(), FftDirection::Inverse, norm, buf, scratch);
+}
+
+[[nodiscard]] Error rfft_3d(RowVolRef<f32> src, FftNormalization norm, MutRowVolRef<c32> half_dst,
+                            Allocator* alloc = nullptr);
+[[nodiscard]] Error rfft_3d(RowVolRef<f32> src, FftNormalization norm, MutRowVolRef<c32> half_dst,
+                            Arena& scratch);
+[[nodiscard]] inline Error rfft_3d(RowVolRef<f32> src, MutRowVolRef<c32> half_dst,
+                                   Allocator* alloc = nullptr) {
+    return rfft_3d(src, FftNormalization::Backward, half_dst, alloc);
+}
+
+[[nodiscard]] Error irfft_3d(RowVolRef<c32> half_src, FftNormalization norm, MutRowVolRef<f32> dst,
+                             Allocator* alloc = nullptr);
+[[nodiscard]] Error irfft_3d(RowVolRef<c32> half_src, FftNormalization norm, MutRowVolRef<f32> dst,
+                             Arena& scratch);
+[[nodiscard]] inline Error irfft_3d(RowVolRef<c32> half_src, MutRowVolRef<f32> dst,
+                                    Allocator* alloc = nullptr) {
+    return irfft_3d(half_src, FftNormalization::Backward, dst, alloc);
+}
+
+// ============================================================================
+// Reusable Orthonormal 1-D DCT Plans (DCT-I..IV & IDCT-I..IV) & Helpers
+// ============================================================================
+
+template <typename T>
+    requires(IsSame<T, f32> || IsSame<T, f64>)
+class DctPlan1DT {
+public:
+    using Real = T;
+
+    DctPlan1DT() noexcept = default;
+    DctPlan1DT(const DctPlan1DT&) = delete;
+    DctPlan1DT& operator=(const DctPlan1DT&) = delete;
+
+    DctPlan1DT(DctPlan1DT&& other) noexcept
+        : m_impl(other.m_impl), m_alloc(other.m_alloc) {
+        other.m_impl = nullptr;
+        other.m_alloc = nullptr;
+    }
+
+    DctPlan1DT& operator=(DctPlan1DT&& other) noexcept {
+        if (this != &other) {
+            destroy();
+            m_impl = other.m_impl;
+            m_alloc = other.m_alloc;
+            other.m_impl = nullptr;
+            other.m_alloc = nullptr;
+        }
+        return *this;
+    }
+
+    ~DctPlan1DT() noexcept { destroy(); }
+
+    [[nodiscard]] static Result<DctPlan1DT> create(usize n, DctKind kind = DctKind::Type2,
+                                                   Allocator* alloc = nullptr);
+
+    [[nodiscard]] Result<DctPlan1DT> clone(Allocator* alloc = nullptr) const;
+
+    [[nodiscard]] usize size() const noexcept;
+    [[nodiscard]] DctKind kind() const noexcept;
+    [[nodiscard]] bool empty() const noexcept { return m_impl == nullptr; }
+    [[nodiscard]] usize scratch_bytes() const noexcept;
+    [[nodiscard]] Allocator* allocator() const noexcept { return m_alloc; }
+
+    // Deterministic zero-allocation execution on caller-supplied `Arena&`
+    [[nodiscard]] Error exec_forward(ArrayRef<Real> src, MutArrayRef<Real> dst,
+                                     Arena& scratch) const noexcept;
+    [[nodiscard]] Error exec_inverse(ArrayRef<Real> src, MutArrayRef<Real> dst,
+                                     Arena& scratch) const noexcept;
+
+    // Convenience execution using thread-local scratch
+    [[nodiscard]] Error exec_forward(ArrayRef<Real> src, MutArrayRef<Real> dst,
+                                     Allocator* alloc = nullptr) const;
+    [[nodiscard]] Error exec_inverse(ArrayRef<Real> src, MutArrayRef<Real> dst,
+                                     Allocator* alloc = nullptr) const;
+
+private:
+    struct Impl;
+    explicit DctPlan1DT(Impl* impl, Allocator* alloc) noexcept : m_impl(impl), m_alloc(alloc) {}
+    void destroy() noexcept;
+
+    Impl* m_impl = nullptr;
+    Allocator* m_alloc = nullptr;
+};
+
+extern template class DctPlan1DT<f64>;
+extern template class DctPlan1DT<f32>;
+
+using DctPlan1D = DctPlan1DT<f64>;
+using DctPlan1DF32 = DctPlan1DT<f32>;
+
+static_assert(IsNothrowMoveConstructible<DctPlan1D> && IsNothrowDestructible<DctPlan1D>);
+static_assert(IsNothrowMoveConstructible<DctPlan1DF32> && IsNothrowDestructible<DctPlan1DF32>);
+
+[[nodiscard]] Error dct_1d(ArrayRef<f64> src, MutArrayRef<f64> dst,
+                           DctKind kind = DctKind::Type2, Allocator* alloc = nullptr);
+[[nodiscard]] Error dct_1d(ArrayRef<f64> src, MutArrayRef<f64> dst,
+                           DctKind kind, Arena& scratch);
+[[nodiscard]] Error idct_1d(ArrayRef<f64> src, MutArrayRef<f64> dst,
+                            DctKind kind = DctKind::Type2, Allocator* alloc = nullptr);
+[[nodiscard]] Error idct_1d(ArrayRef<f64> src, MutArrayRef<f64> dst,
+                            DctKind kind, Arena& scratch);
+
+[[nodiscard]] Error dct_1d(ArrayRef<f32> src, MutArrayRef<f32> dst,
+                           DctKind kind = DctKind::Type2, Allocator* alloc = nullptr);
+[[nodiscard]] Error dct_1d(ArrayRef<f32> src, MutArrayRef<f32> dst,
+                           DctKind kind, Arena& scratch);
+[[nodiscard]] Error idct_1d(ArrayRef<f32> src, MutArrayRef<f32> dst,
+                            DctKind kind = DctKind::Type2, Allocator* alloc = nullptr);
+[[nodiscard]] Error idct_1d(ArrayRef<f32> src, MutArrayRef<f32> dst,
+                            DctKind kind, Arena& scratch);
+
+// ============================================================================
+// Cache-Blocked SIMD 2-D Matrix Transpose (Out-of-Place & Rectangular In-Place)
+// ============================================================================
+
+[[nodiscard]] Error transpose_2d(MatRef<f64> src, MutMatRef<f64> dst) noexcept;
+[[nodiscard]] Error transpose_2d(MatRef<f32> src, MutMatRef<f32> dst) noexcept;
+[[nodiscard]] Error transpose_2d(MatRef<c64> src, MutMatRef<c64> dst) noexcept;
+[[nodiscard]] Error transpose_2d(MatRef<c32> src, MutMatRef<c32> dst) noexcept;
+
+[[nodiscard]] Error transpose_2d(RowMatRef<f64> src, MutRowMatRef<f64> dst) noexcept;
+[[nodiscard]] Error transpose_2d(RowMatRef<f32> src, MutRowMatRef<f32> dst) noexcept;
+[[nodiscard]] Error transpose_2d(RowMatRef<c64> src, MutRowMatRef<c64> dst) noexcept;
+[[nodiscard]] Error transpose_2d(RowMatRef<c32> src, MutRowMatRef<c32> dst) noexcept;
+
+[[nodiscard]] constexpr usize transpose_2d_inplace_scratch_bytes(usize rows, usize cols) noexcept {
+    if (rows <= 1 || cols <= 1 || rows == cols) {
+        return 0;
+    }
+    const usize total = detail::sat_mul(rows, cols);
+    if (total == Limits<usize>::kMax) {
+        return Limits<usize>::kMax;
+    }
+    const usize words = (total + 63) / 64;
+    return detail::sat_mul(words, sizeof(u64)) + 64;
+}
+
+[[nodiscard]] Error transpose_2d_inplace(MutArrayRef<f64> data, usize rows, usize cols,
+                                         bool col_major, Arena& scratch) noexcept;
+[[nodiscard]] Error transpose_2d_inplace(MutArrayRef<f32> data, usize rows, usize cols,
+                                         bool col_major, Arena& scratch) noexcept;
+[[nodiscard]] Error transpose_2d_inplace(MutArrayRef<c64> data, usize rows, usize cols,
+                                         bool col_major, Arena& scratch) noexcept;
+[[nodiscard]] Error transpose_2d_inplace(MutArrayRef<c32> data, usize rows, usize cols,
+                                         bool col_major, Arena& scratch) noexcept;
+
+[[nodiscard]] Error transpose_2d_inplace(MutArrayRef<f64> data, usize rows, usize cols,
+                                         bool col_major = true, Allocator* alloc = nullptr);
+[[nodiscard]] Error transpose_2d_inplace(MutArrayRef<f32> data, usize rows, usize cols,
+                                         bool col_major = true, Allocator* alloc = nullptr);
+[[nodiscard]] Error transpose_2d_inplace(MutArrayRef<c64> data, usize rows, usize cols,
+                                         bool col_major = true, Allocator* alloc = nullptr);
+[[nodiscard]] Error transpose_2d_inplace(MutArrayRef<c32> data, usize rows, usize cols,
+                                         bool col_major = true, Allocator* alloc = nullptr);
 
 // ============================================================================
 // Spectrum Shift Helpers (DC <-> Center, 1-D & 2-D, In-Place Safe)

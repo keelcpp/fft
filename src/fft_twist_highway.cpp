@@ -57,45 +57,57 @@ void hwy_rfft_untwist_body(const T* z_re, const T* z_im, usize n,
     dst[half] = Complex<T>((z0r - z0i) * scale, T(0));
     if (half <= 1) return;
 
-    const hn::CappedTag<T, 32> d;
+    const hn::CappedTag<T, 16> d;
     const usize lanes = hn::Lanes(d);
     const T hs = T(0.5) * scale;
     const auto v_hs = hn::Set(d, hs);
+    const auto step_r = hn::Set(d, fine_re[lanes]);
+    const auto step_i = hn::Set(d, fine_im[lanes]);
 
+    const usize pairs = (half - 1) >> 1;
+    const usize k_hi = pairs + 1;
     usize k = 1;
-    for (; 2 * (k + lanes) <= half + 1; k += lanes) {
-        const usize m_start = half - k - lanes + 1;
-        const auto zkr = hn::LoadU(d, z_re + k);
-        const auto zki = hn::LoadU(d, z_im + k);
-        const auto zmr = hn::Reverse(d, hn::LoadU(d, z_re + m_start));
-        const auto zmi = hn::Reverse(d, hn::LoadU(d, z_im + m_start));
-
-        const auto er = hn::Mul(v_hs, hn::Add(zkr, zmr));
-        const auto ei = hn::Mul(v_hs, hn::Sub(zki, zmi));
-        const auto o_re = hn::Mul(v_hs, hn::Add(zki, zmi));
-        const auto o_im = hn::Mul(v_hs, hn::Sub(zmr, zkr));
-
+    while (k + lanes <= k_hi) {
         hn::Vec<decltype(d)> wr, wi;
         load_rfft_twiddle_vec(d, k, anchor_re, anchor_im, fine_re, fine_im, wr, wi);
-        const auto wor = hn::NegMulAdd(wi, o_im, hn::Mul(wr, o_re));
-        const auto woi = hn::MulAdd(wi, o_re, hn::Mul(wr, o_im));
+        const usize rem_vecs = (k_hi - k) / lanes;
+        const usize run_vecs = (rem_vecs < 8) ? rem_vecs : usize{8};
+        for (usize vi = 0; vi < run_vecs; ++vi, k += lanes) {
+            const usize m_start = half - k - lanes + 1;
+            const auto zkr = hn::LoadU(d, z_re + k);
+            const auto zki = hn::LoadU(d, z_im + k);
+            const auto zmr = hn::Reverse(d, hn::LoadU(d, z_re + m_start));
+            const auto zmi = hn::Reverse(d, hn::LoadU(d, z_im + m_start));
 
-        const auto xkr = hn::Add(er, wor);
-        const auto xki = hn::Add(ei, woi);
-        const auto xmr = hn::Sub(er, wor);
-        const auto xmi = hn::Sub(woi, ei);
+            const auto er = hn::Mul(v_hs, hn::Add(zkr, zmr));
+            const auto ei = hn::Mul(v_hs, hn::Sub(zki, zmi));
+            const auto o_re = hn::Mul(v_hs, hn::Add(zki, zmi));
+            const auto o_im = hn::Mul(v_hs, hn::Sub(zmr, zkr));
 
-        hn::StoreInterleaved2(xkr, xki, d, reinterpret_cast<T*>(dst + k));
-        hn::StoreInterleaved2(hn::Reverse(d, xmr), hn::Reverse(d, xmi), d, reinterpret_cast<T*>(dst + m_start));
+            const auto wor = hn::NegMulAdd(wi, o_im, hn::Mul(wr, o_re));
+            const auto woi = hn::MulAdd(wi, o_re, hn::Mul(wr, o_im));
 
-        if constexpr (WriteConjugateTail) {
-            hn::StoreInterleaved2(hn::Reverse(d, xkr), hn::Neg(hn::Reverse(d, xki)),
-                                  d, reinterpret_cast<T*>(dst + (n - k - lanes + 1)));
-            hn::StoreInterleaved2(xmr, hn::Neg(xmi), d, reinterpret_cast<T*>(dst + (half + k)));
+            const auto xkr = hn::Add(er, wor);
+            const auto xki = hn::Add(ei, woi);
+            const auto xmr = hn::Sub(er, wor);
+            const auto xmi = hn::Sub(woi, ei);
+
+            hn::StoreInterleaved2(xkr, xki, d, reinterpret_cast<T*>(dst + k));
+            hn::StoreInterleaved2(hn::Reverse(d, xmr), hn::Reverse(d, xmi), d, reinterpret_cast<T*>(dst + m_start));
+
+            if constexpr (WriteConjugateTail) {
+                hn::StoreInterleaved2(hn::Reverse(d, xkr), hn::Neg(hn::Reverse(d, xki)),
+                                      d, reinterpret_cast<T*>(dst + (n - k - lanes + 1)));
+                hn::StoreInterleaved2(xmr, hn::Neg(xmi), d, reinterpret_cast<T*>(dst + (half + k)));
+            }
+
+            const auto nwr = hn::NegMulAdd(wi, step_i, hn::Mul(wr, step_r));
+            const auto nwi = hn::MulAdd(wr, step_i, hn::Mul(wi, step_r));
+            wr = nwr;
+            wi = nwi;
         }
     }
 
-    const usize pairs = (half - 1) >> 1;
     for (; k <= pairs; ++k) {
         const usize m = half - k;
         const T zkr = z_re[k], zki = z_im[k];
@@ -142,36 +154,48 @@ void hwy_irfft_twist_body(const Complex<T>* half_src, usize n,
     z_im[0] = T(0.5) * (x0 - xh);
     if (half <= 1) return;
 
-    const hn::CappedTag<T, 32> d;
+    const hn::CappedTag<T, 16> d;
     const usize lanes = hn::Lanes(d);
     const auto v_half = hn::Set(d, T(0.5));
-
-    usize k = 1;
-    for (; 2 * (k + lanes) <= half + 1; k += lanes) {
-        const usize m_start = half - k - lanes + 1;
-        hn::Vec<decltype(d)> xkr, xki, xmr_raw, xmi_raw;
-        hn::LoadInterleaved2(d, reinterpret_cast<const T*>(half_src + k), xkr, xki);
-        hn::LoadInterleaved2(d, reinterpret_cast<const T*>(half_src + m_start), xmr_raw, xmi_raw);
-        const auto xmr = hn::Reverse(d, xmr_raw);
-        const auto xmi = hn::Reverse(d, xmi_raw);
-
-        const auto er = hn::Mul(v_half, hn::Add(xkr, xmr));
-        const auto ei = hn::Mul(v_half, hn::Sub(xki, xmi));
-        const auto ur = hn::Mul(v_half, hn::Sub(xkr, xmr));
-        const auto ui = hn::Mul(v_half, hn::Add(xki, xmi));
-
-        hn::Vec<decltype(d)> wr, wi;
-        load_rfft_twiddle_vec(d, k, anchor_re, anchor_im, fine_re, fine_im, wr, wi);
-        const auto qr = hn::NegMulAdd(wr, ui, hn::Mul(wi, ur));
-        const auto qi = hn::MulAdd(wr, ur, hn::Mul(wi, ui));
-
-        hn::StoreU(hn::Add(er, qr), d, z_re + k);
-        hn::StoreU(hn::Add(ei, qi), d, z_im + k);
-        hn::StoreU(hn::Reverse(d, hn::Sub(er, qr)), d, z_re + m_start);
-        hn::StoreU(hn::Reverse(d, hn::Sub(qi, ei)), d, z_im + m_start);
-    }
+    const auto step_r = hn::Set(d, fine_re[lanes]);
+    const auto step_i = hn::Set(d, fine_im[lanes]);
 
     const usize pairs = (half - 1) >> 1;
+    const usize k_hi = pairs + 1;
+    usize k = 1;
+    while (k + lanes <= k_hi) {
+        hn::Vec<decltype(d)> wr, wi;
+        load_rfft_twiddle_vec(d, k, anchor_re, anchor_im, fine_re, fine_im, wr, wi);
+        const usize rem_vecs = (k_hi - k) / lanes;
+        const usize run_vecs = (rem_vecs < 8) ? rem_vecs : usize{8};
+        for (usize vi = 0; vi < run_vecs; ++vi, k += lanes) {
+            const usize m_start = half - k - lanes + 1;
+            hn::Vec<decltype(d)> xkr, xki, xmr_raw, xmi_raw;
+            hn::LoadInterleaved2(d, reinterpret_cast<const T*>(half_src + k), xkr, xki);
+            hn::LoadInterleaved2(d, reinterpret_cast<const T*>(half_src + m_start), xmr_raw, xmi_raw);
+            const auto xmr = hn::Reverse(d, xmr_raw);
+            const auto xmi = hn::Reverse(d, xmi_raw);
+
+            const auto er = hn::Mul(v_half, hn::Add(xkr, xmr));
+            const auto ei = hn::Mul(v_half, hn::Sub(xki, xmi));
+            const auto ur = hn::Mul(v_half, hn::Sub(xkr, xmr));
+            const auto ui = hn::Mul(v_half, hn::Add(xki, xmi));
+
+            const auto qr = hn::NegMulAdd(wr, ui, hn::Mul(wi, ur));
+            const auto qi = hn::MulAdd(wr, ur, hn::Mul(wi, ui));
+
+            hn::StoreU(hn::Add(er, qr), d, z_re + k);
+            hn::StoreU(hn::Add(ei, qi), d, z_im + k);
+            hn::StoreU(hn::Reverse(d, hn::Sub(er, qr)), d, z_re + m_start);
+            hn::StoreU(hn::Reverse(d, hn::Sub(qi, ei)), d, z_im + m_start);
+
+            const auto nwr = hn::NegMulAdd(wi, step_i, hn::Mul(wr, step_r));
+            const auto nwi = hn::MulAdd(wr, step_i, hn::Mul(wi, step_r));
+            wr = nwr;
+            wi = nwi;
+        }
+    }
+
     for (; k <= pairs; ++k) {
         const usize m = half - k;
         const T xkr = half_src[k].re, xki = half_src[k].im;
@@ -214,44 +238,55 @@ void hwy_rfft_untwist_aos_range_body(const Complex<T>* z, usize n,
     }
     if (half <= 1) return;
 
-    const hn::CappedTag<T, 32> d;
+    const hn::CappedTag<T, 16> d;
     const usize lanes = hn::Lanes(d);
     const T hs = T(0.5) * scale;
     const auto v_hs = hn::Set(d, hs);
+    const auto step_r = hn::Set(d, fine_re[lanes]);
+    const auto step_i = hn::Set(d, fine_im[lanes]);
 
     usize k = (pair_beg < 1) ? usize{1} : pair_beg;
     const usize k_hi = (pair_end > pairs + 1) ? (pairs + 1) : pair_end;
 
-    for (; k + lanes <= k_hi; k += lanes) {
-        const usize m_start = half - k - lanes + 1;
-        hn::Vec<decltype(d)> zkr, zki, zmr_raw, zmi_raw;
-        hn::LoadInterleaved2(d, reinterpret_cast<const T*>(z + k), zkr, zki);
-        hn::LoadInterleaved2(d, reinterpret_cast<const T*>(z + m_start), zmr_raw, zmi_raw);
-        const auto zmr = hn::Reverse(d, zmr_raw);
-        const auto zmi = hn::Reverse(d, zmi_raw);
-
-        const auto er = hn::Mul(v_hs, hn::Add(zkr, zmr));
-        const auto ei = hn::Mul(v_hs, hn::Sub(zki, zmi));
-        const auto o_re = hn::Mul(v_hs, hn::Add(zki, zmi));
-        const auto o_im = hn::Mul(v_hs, hn::Sub(zmr, zkr));
-
+    while (k + lanes <= k_hi) {
         hn::Vec<decltype(d)> wr, wi;
         load_rfft_twiddle_vec(d, k, anchor_re, anchor_im, fine_re, fine_im, wr, wi);
-        const auto wor = hn::NegMulAdd(wi, o_im, hn::Mul(wr, o_re));
-        const auto woi = hn::MulAdd(wi, o_re, hn::Mul(wr, o_im));
+        const usize rem_vecs = (k_hi - k) / lanes;
+        const usize run_vecs = (rem_vecs < 8) ? rem_vecs : usize{8};
+        for (usize vi = 0; vi < run_vecs; ++vi, k += lanes) {
+            const usize m_start = half - k - lanes + 1;
+            hn::Vec<decltype(d)> zkr, zki, zmr_raw, zmi_raw;
+            hn::LoadInterleaved2(d, reinterpret_cast<const T*>(z + k), zkr, zki);
+            hn::LoadInterleaved2(d, reinterpret_cast<const T*>(z + m_start), zmr_raw, zmi_raw);
+            const auto zmr = hn::Reverse(d, zmr_raw);
+            const auto zmi = hn::Reverse(d, zmi_raw);
 
-        const auto xkr = hn::Add(er, wor);
-        const auto xki = hn::Add(ei, woi);
-        const auto xmr = hn::Sub(er, wor);
-        const auto xmi = hn::Sub(woi, ei);
+            const auto er = hn::Mul(v_hs, hn::Add(zkr, zmr));
+            const auto ei = hn::Mul(v_hs, hn::Sub(zki, zmi));
+            const auto o_re = hn::Mul(v_hs, hn::Add(zki, zmi));
+            const auto o_im = hn::Mul(v_hs, hn::Sub(zmr, zkr));
 
-        hn::StoreInterleaved2(xkr, xki, d, reinterpret_cast<T*>(dst + k));
-        hn::StoreInterleaved2(hn::Reverse(d, xmr), hn::Reverse(d, xmi), d, reinterpret_cast<T*>(dst + m_start));
+            const auto wor = hn::NegMulAdd(wi, o_im, hn::Mul(wr, o_re));
+            const auto woi = hn::MulAdd(wi, o_re, hn::Mul(wr, o_im));
 
-        if constexpr (WriteConjugateTail) {
-            hn::StoreInterleaved2(hn::Reverse(d, xkr), hn::Neg(hn::Reverse(d, xki)),
-                                  d, reinterpret_cast<T*>(dst + (n - k - lanes + 1)));
-            hn::StoreInterleaved2(xmr, hn::Neg(xmi), d, reinterpret_cast<T*>(dst + (half + k)));
+            const auto xkr = hn::Add(er, wor);
+            const auto xki = hn::Add(ei, woi);
+            const auto xmr = hn::Sub(er, wor);
+            const auto xmi = hn::Sub(woi, ei);
+
+            hn::StoreInterleaved2(xkr, xki, d, reinterpret_cast<T*>(dst + k));
+            hn::StoreInterleaved2(hn::Reverse(d, xmr), hn::Reverse(d, xmi), d, reinterpret_cast<T*>(dst + m_start));
+
+            if constexpr (WriteConjugateTail) {
+                hn::StoreInterleaved2(hn::Reverse(d, xkr), hn::Neg(hn::Reverse(d, xki)),
+                                      d, reinterpret_cast<T*>(dst + (n - k - lanes + 1)));
+                hn::StoreInterleaved2(xmr, hn::Neg(xmi), d, reinterpret_cast<T*>(dst + (half + k)));
+            }
+
+            const auto nwr = hn::NegMulAdd(wi, step_i, hn::Mul(wr, step_r));
+            const auto nwi = hn::MulAdd(wr, step_i, hn::Mul(wi, step_r));
+            wr = nwr;
+            wi = nwi;
         }
     }
 
@@ -304,34 +339,45 @@ void hwy_irfft_twist_aos_range_body(const Complex<T>* half_src, usize n,
     }
     if (half <= 1) return;
 
-    const hn::CappedTag<T, 32> d;
+    const hn::CappedTag<T, 16> d;
     const usize lanes = hn::Lanes(d);
     const auto v_half = hn::Set(d, T(0.5));
+    const auto step_r = hn::Set(d, fine_re[lanes]);
+    const auto step_i = hn::Set(d, fine_im[lanes]);
 
     usize k = (pair_beg < 1) ? usize{1} : pair_beg;
     const usize k_hi = (pair_end > pairs + 1) ? (pairs + 1) : pair_end;
 
-    for (; k + lanes <= k_hi; k += lanes) {
-        const usize m_start = half - k - lanes + 1;
-        hn::Vec<decltype(d)> xkr, xki, xmr_raw, xmi_raw;
-        hn::LoadInterleaved2(d, reinterpret_cast<const T*>(half_src + k), xkr, xki);
-        hn::LoadInterleaved2(d, reinterpret_cast<const T*>(half_src + m_start), xmr_raw, xmi_raw);
-        const auto xmr = hn::Reverse(d, xmr_raw);
-        const auto xmi = hn::Reverse(d, xmi_raw);
-
-        const auto er = hn::Mul(v_half, hn::Add(xkr, xmr));
-        const auto ei = hn::Mul(v_half, hn::Sub(xki, xmi));
-        const auto ur = hn::Mul(v_half, hn::Sub(xkr, xmr));
-        const auto ui = hn::Mul(v_half, hn::Add(xki, xmi));
-
+    while (k + lanes <= k_hi) {
         hn::Vec<decltype(d)> wr, wi;
         load_rfft_twiddle_vec(d, k, anchor_re, anchor_im, fine_re, fine_im, wr, wi);
-        const auto qr = hn::NegMulAdd(wr, ui, hn::Mul(wi, ur));
-        const auto qi = hn::MulAdd(wr, ur, hn::Mul(wi, ui));
+        const usize rem_vecs = (k_hi - k) / lanes;
+        const usize run_vecs = (rem_vecs < 8) ? rem_vecs : usize{8};
+        for (usize vi = 0; vi < run_vecs; ++vi, k += lanes) {
+            const usize m_start = half - k - lanes + 1;
+            hn::Vec<decltype(d)> xkr, xki, xmr_raw, xmi_raw;
+            hn::LoadInterleaved2(d, reinterpret_cast<const T*>(half_src + k), xkr, xki);
+            hn::LoadInterleaved2(d, reinterpret_cast<const T*>(half_src + m_start), xmr_raw, xmi_raw);
+            const auto xmr = hn::Reverse(d, xmr_raw);
+            const auto xmi = hn::Reverse(d, xmi_raw);
 
-        hn::StoreInterleaved2(hn::Add(er, qr), hn::Add(ei, qi), d, reinterpret_cast<T*>(z + k));
-        hn::StoreInterleaved2(hn::Reverse(d, hn::Sub(er, qr)), hn::Reverse(d, hn::Sub(qi, ei)),
-                              d, reinterpret_cast<T*>(z + m_start));
+            const auto er = hn::Mul(v_half, hn::Add(xkr, xmr));
+            const auto ei = hn::Mul(v_half, hn::Sub(xki, xmi));
+            const auto ur = hn::Mul(v_half, hn::Sub(xkr, xmr));
+            const auto ui = hn::Mul(v_half, hn::Add(xki, xmi));
+
+            const auto qr = hn::NegMulAdd(wr, ui, hn::Mul(wi, ur));
+            const auto qi = hn::MulAdd(wr, ur, hn::Mul(wi, ui));
+
+            hn::StoreInterleaved2(hn::Add(er, qr), hn::Add(ei, qi), d, reinterpret_cast<T*>(z + k));
+            hn::StoreInterleaved2(hn::Reverse(d, hn::Sub(er, qr)), hn::Reverse(d, hn::Sub(qi, ei)),
+                                  d, reinterpret_cast<T*>(z + m_start));
+
+            const auto nwr = hn::NegMulAdd(wi, step_i, hn::Mul(wr, step_r));
+            const auto nwi = hn::MulAdd(wr, step_i, hn::Mul(wi, step_r));
+            wr = nwr;
+            wi = nwi;
+        }
     }
 
     for (; k < k_hi; ++k) {
@@ -435,6 +481,7 @@ void hwy_transpose_c32(const c32* src, usize src_ld,
                        c32* dst, usize dst_ld,
                        usize rows, usize cols) noexcept {
 #if HWY_CAP_GE256
+    const hn::FixedTag<f32, 8> df8;
     const hn::FixedTag<u64, 4> d4;
     constexpr usize kMacro = 32;
     constexpr usize kTile = 4;
@@ -446,25 +493,26 @@ void hwy_transpose_c32(const c32* src, usize src_ld,
         for (usize cb = 0; cb < c_body; cb += kMacro) {
             const usize c_lim = (cb + kMacro < c_body) ? (cb + kMacro) : c_body;
             for (usize r0 = rb; r0 < r_lim; r0 += kTile) {
-                const u64* sr0 = reinterpret_cast<const u64*>(src + (r0 + 0) * src_ld);
-                const u64* sr1 = reinterpret_cast<const u64*>(src + (r0 + 1) * src_ld);
-                const u64* sr2 = reinterpret_cast<const u64*>(src + (r0 + 2) * src_ld);
-                const u64* sr3 = reinterpret_cast<const u64*>(src + (r0 + 3) * src_ld);
+                const f32* sr0 = reinterpret_cast<const f32*>(src + (r0 + 0) * src_ld);
+                const f32* sr1 = reinterpret_cast<const f32*>(src + (r0 + 1) * src_ld);
+                const f32* sr2 = reinterpret_cast<const f32*>(src + (r0 + 2) * src_ld);
+                const f32* sr3 = reinterpret_cast<const f32*>(src + (r0 + 3) * src_ld);
                 for (usize c0 = cb; c0 < c_lim; c0 += kTile) {
-                    const auto v0 = hn::LoadU(d4, sr0 + c0);
-                    const auto v1 = hn::LoadU(d4, sr1 + c0);
-                    const auto v2 = hn::LoadU(d4, sr2 + c0);
-                    const auto v3 = hn::LoadU(d4, sr3 + c0);
+                    const usize sc = 2 * c0;
+                    const auto v0 = hn::BitCast(d4, hn::LoadU(df8, sr0 + sc));
+                    const auto v1 = hn::BitCast(d4, hn::LoadU(df8, sr1 + sc));
+                    const auto v2 = hn::BitCast(d4, hn::LoadU(df8, sr2 + sc));
+                    const auto v3 = hn::BitCast(d4, hn::LoadU(df8, sr3 + sc));
 
                     const auto t0 = hn::InterleaveLower(d4, v0, v1);
                     const auto t1 = hn::InterleaveUpper(d4, v0, v1);
                     const auto t2 = hn::InterleaveLower(d4, v2, v3);
                     const auto t3 = hn::InterleaveUpper(d4, v2, v3);
 
-                    hn::StoreU(hn::ConcatLowerLower(d4, t2, t0), d4, reinterpret_cast<u64*>(dst + (c0 + 0) * dst_ld + r0));
-                    hn::StoreU(hn::ConcatLowerLower(d4, t3, t1), d4, reinterpret_cast<u64*>(dst + (c0 + 1) * dst_ld + r0));
-                    hn::StoreU(hn::ConcatUpperUpper(d4, t2, t0), d4, reinterpret_cast<u64*>(dst + (c0 + 2) * dst_ld + r0));
-                    hn::StoreU(hn::ConcatUpperUpper(d4, t3, t1), d4, reinterpret_cast<u64*>(dst + (c0 + 3) * dst_ld + r0));
+                    hn::StoreU(hn::BitCast(df8, hn::ConcatLowerLower(d4, t2, t0)), df8, reinterpret_cast<f32*>(dst + (c0 + 0) * dst_ld + r0));
+                    hn::StoreU(hn::BitCast(df8, hn::ConcatLowerLower(d4, t3, t1)), df8, reinterpret_cast<f32*>(dst + (c0 + 1) * dst_ld + r0));
+                    hn::StoreU(hn::BitCast(df8, hn::ConcatUpperUpper(d4, t2, t0)), df8, reinterpret_cast<f32*>(dst + (c0 + 2) * dst_ld + r0));
+                    hn::StoreU(hn::BitCast(df8, hn::ConcatUpperUpper(d4, t3, t1)), df8, reinterpret_cast<f32*>(dst + (c0 + 3) * dst_ld + r0));
                 }
             }
         }
@@ -487,6 +535,459 @@ void hwy_transpose_c32(const c32* src, usize src_ld,
     }
 #else
     portable::transpose_complex_portable(src, src_ld, dst, dst_ld, rows, cols);
+#endif
+}
+
+void hwy_transpose_f64(const f64* src, usize src_ld,
+                       f64* dst, usize dst_ld,
+                       usize rows, usize cols) noexcept {
+#if HWY_CAP_GE256
+    const hn::FixedTag<f64, 4> d4;
+    constexpr usize kMacro = 32;
+    constexpr usize kTile = 4;
+    const usize r_body = rows & ~(kTile - 1);
+    const usize c_body = cols & ~(kTile - 1);
+
+    for (usize rb = 0; rb < r_body; rb += kMacro) {
+        const usize r_lim = (rb + kMacro < r_body) ? (rb + kMacro) : r_body;
+        for (usize cb = 0; cb < c_body; cb += kMacro) {
+            const usize c_lim = (cb + kMacro < c_body) ? (cb + kMacro) : c_body;
+            for (usize r0 = rb; r0 < r_lim; r0 += kTile) {
+                const f64* sr0 = src + (r0 + 0) * src_ld;
+                const f64* sr1 = src + (r0 + 1) * src_ld;
+                const f64* sr2 = src + (r0 + 2) * src_ld;
+                const f64* sr3 = src + (r0 + 3) * src_ld;
+                for (usize c0 = cb; c0 < c_lim; c0 += kTile) {
+                    const auto v0 = hn::LoadU(d4, sr0 + c0);
+                    const auto v1 = hn::LoadU(d4, sr1 + c0);
+                    const auto v2 = hn::LoadU(d4, sr2 + c0);
+                    const auto v3 = hn::LoadU(d4, sr3 + c0);
+
+                    const auto t0 = hn::InterleaveLower(d4, v0, v1);
+                    const auto t1 = hn::InterleaveUpper(d4, v0, v1);
+                    const auto t2 = hn::InterleaveLower(d4, v2, v3);
+                    const auto t3 = hn::InterleaveUpper(d4, v2, v3);
+
+                    hn::StoreU(hn::ConcatLowerLower(d4, t2, t0), d4, dst + (c0 + 0) * dst_ld + r0);
+                    hn::StoreU(hn::ConcatLowerLower(d4, t3, t1), d4, dst + (c0 + 1) * dst_ld + r0);
+                    hn::StoreU(hn::ConcatUpperUpper(d4, t2, t0), d4, dst + (c0 + 2) * dst_ld + r0);
+                    hn::StoreU(hn::ConcatUpperUpper(d4, t3, t1), d4, dst + (c0 + 3) * dst_ld + r0);
+                }
+            }
+        }
+        if (c_body < cols) {
+            for (usize r = rb; r < r_lim; ++r) {
+                const f64* s_row = src + r * src_ld;
+                for (usize c = c_body; c < cols; ++c) {
+                    dst[c * dst_ld + r] = s_row[c];
+                }
+            }
+        }
+    }
+    if (r_body < rows) {
+        for (usize r = r_body; r < rows; ++r) {
+            const f64* s_row = src + r * src_ld;
+            for (usize c = 0; c < cols; ++c) {
+                dst[c * dst_ld + r] = s_row[c];
+            }
+        }
+    }
+#elif HWY_MAX_BYTES >= 16
+    const hn::FixedTag<f64, 2> d2;
+    constexpr usize kMacro = 32;
+    constexpr usize kTile = 2;
+    const usize r_body = rows & ~(kTile - 1);
+    const usize c_body = cols & ~(kTile - 1);
+    for (usize rb = 0; rb < r_body; rb += kMacro) {
+        const usize r_lim = (rb + kMacro < r_body) ? (rb + kMacro) : r_body;
+        for (usize cb = 0; cb < c_body; cb += kMacro) {
+            const usize c_lim = (cb + kMacro < c_body) ? (cb + kMacro) : c_body;
+            for (usize r0 = rb; r0 < r_lim; r0 += kTile) {
+                const f64* sr0 = src + (r0 + 0) * src_ld;
+                const f64* sr1 = src + (r0 + 1) * src_ld;
+                for (usize c0 = cb; c0 < c_lim; c0 += kTile) {
+                    const auto v0 = hn::LoadU(d2, sr0 + c0);
+                    const auto v1 = hn::LoadU(d2, sr1 + c0);
+                    hn::StoreU(hn::InterleaveLower(d2, v0, v1), d2, dst + (c0 + 0) * dst_ld + r0);
+                    hn::StoreU(hn::InterleaveUpper(d2, v0, v1), d2, dst + (c0 + 1) * dst_ld + r0);
+                }
+            }
+        }
+        if (c_body < cols) {
+            for (usize r = rb; r < r_lim; ++r) {
+                for (usize c = c_body; c < cols; ++c) dst[c * dst_ld + r] = src[r * src_ld + c];
+            }
+        }
+    }
+    for (usize r = r_body; r < rows; ++r) {
+        for (usize c = 0; c < cols; ++c) dst[c * dst_ld + r] = src[r * src_ld + c];
+    }
+#else
+    portable::transpose_complex_portable(src, src_ld, dst, dst_ld, rows, cols);
+#endif
+}
+
+void hwy_transpose_f32(const f32* src, usize src_ld,
+                       f32* dst, usize dst_ld,
+                       usize rows, usize cols) noexcept {
+#if HWY_CAP_GE256
+    const hn::FixedTag<f32, 8> d8;
+    const hn::FixedTag<u64, 4> du64;
+    constexpr usize kMacro = 64;
+    constexpr usize kTile = 8;
+    const usize r_body = rows & ~(kTile - 1);
+    const usize c_body = cols & ~(kTile - 1);
+
+    for (usize rb = 0; rb < r_body; rb += kMacro) {
+        const usize r_lim = (rb + kMacro < r_body) ? (rb + kMacro) : r_body;
+        for (usize cb = 0; cb < c_body; cb += kMacro) {
+            const usize c_lim = (cb + kMacro < c_body) ? (cb + kMacro) : c_body;
+            for (usize r0 = rb; r0 < r_lim; r0 += kTile) {
+                const f32* sr0 = src + (r0 + 0) * src_ld;
+                const f32* sr1 = src + (r0 + 1) * src_ld;
+                const f32* sr2 = src + (r0 + 2) * src_ld;
+                const f32* sr3 = src + (r0 + 3) * src_ld;
+                const f32* sr4 = src + (r0 + 4) * src_ld;
+                const f32* sr5 = src + (r0 + 5) * src_ld;
+                const f32* sr6 = src + (r0 + 6) * src_ld;
+                const f32* sr7 = src + (r0 + 7) * src_ld;
+                for (usize c0 = cb; c0 < c_lim; c0 += kTile) {
+                    const auto v0 = hn::LoadU(d8, sr0 + c0);
+                    const auto v1 = hn::LoadU(d8, sr1 + c0);
+                    const auto v2 = hn::LoadU(d8, sr2 + c0);
+                    const auto v3 = hn::LoadU(d8, sr3 + c0);
+                    const auto v4 = hn::LoadU(d8, sr4 + c0);
+                    const auto v5 = hn::LoadU(d8, sr5 + c0);
+                    const auto v6 = hn::LoadU(d8, sr6 + c0);
+                    const auto v7 = hn::LoadU(d8, sr7 + c0);
+
+                    const auto a0 = hn::InterleaveLower(d8, v0, v1);
+                    const auto a1 = hn::InterleaveUpper(d8, v0, v1);
+                    const auto a2 = hn::InterleaveLower(d8, v2, v3);
+                    const auto a3 = hn::InterleaveUpper(d8, v2, v3);
+                    const auto a4 = hn::InterleaveLower(d8, v4, v5);
+                    const auto a5 = hn::InterleaveUpper(d8, v4, v5);
+                    const auto a6 = hn::InterleaveLower(d8, v6, v7);
+                    const auto a7 = hn::InterleaveUpper(d8, v6, v7);
+
+                    const auto b0 = hn::BitCast(d8, hn::InterleaveLower(du64, hn::BitCast(du64, a0), hn::BitCast(du64, a2)));
+                    const auto b1 = hn::BitCast(d8, hn::InterleaveUpper(du64, hn::BitCast(du64, a0), hn::BitCast(du64, a2)));
+                    const auto b2 = hn::BitCast(d8, hn::InterleaveLower(du64, hn::BitCast(du64, a1), hn::BitCast(du64, a3)));
+                    const auto b3 = hn::BitCast(d8, hn::InterleaveUpper(du64, hn::BitCast(du64, a1), hn::BitCast(du64, a3)));
+                    const auto b4 = hn::BitCast(d8, hn::InterleaveLower(du64, hn::BitCast(du64, a4), hn::BitCast(du64, a6)));
+                    const auto b5 = hn::BitCast(d8, hn::InterleaveUpper(du64, hn::BitCast(du64, a4), hn::BitCast(du64, a6)));
+                    const auto b6 = hn::BitCast(d8, hn::InterleaveLower(du64, hn::BitCast(du64, a5), hn::BitCast(du64, a7)));
+                    const auto b7 = hn::BitCast(d8, hn::InterleaveUpper(du64, hn::BitCast(du64, a5), hn::BitCast(du64, a7)));
+
+                    hn::StoreU(hn::ConcatLowerLower(d8, b4, b0), d8, dst + (c0 + 0) * dst_ld + r0);
+                    hn::StoreU(hn::ConcatLowerLower(d8, b5, b1), d8, dst + (c0 + 1) * dst_ld + r0);
+                    hn::StoreU(hn::ConcatLowerLower(d8, b6, b2), d8, dst + (c0 + 2) * dst_ld + r0);
+                    hn::StoreU(hn::ConcatLowerLower(d8, b7, b3), d8, dst + (c0 + 3) * dst_ld + r0);
+                    hn::StoreU(hn::ConcatUpperUpper(d8, b4, b0), d8, dst + (c0 + 4) * dst_ld + r0);
+                    hn::StoreU(hn::ConcatUpperUpper(d8, b5, b1), d8, dst + (c0 + 5) * dst_ld + r0);
+                    hn::StoreU(hn::ConcatUpperUpper(d8, b6, b2), d8, dst + (c0 + 6) * dst_ld + r0);
+                    hn::StoreU(hn::ConcatUpperUpper(d8, b7, b3), d8, dst + (c0 + 7) * dst_ld + r0);
+                }
+            }
+        }
+        if (c_body < cols) {
+            for (usize r = rb; r < r_lim; ++r) {
+                const f32* s_row = src + r * src_ld;
+                for (usize c = c_body; c < cols; ++c) {
+                    dst[c * dst_ld + r] = s_row[c];
+                }
+            }
+        }
+    }
+    if (r_body < rows) {
+        for (usize r = r_body; r < rows; ++r) {
+            const f32* s_row = src + r * src_ld;
+            for (usize c = 0; c < cols; ++c) {
+                dst[c * dst_ld + r] = s_row[c];
+            }
+        }
+    }
+#elif HWY_MAX_BYTES >= 16
+    const hn::FixedTag<f32, 4> d4;
+    const hn::FixedTag<u64, 2> du64;
+    constexpr usize kMacro = 32;
+    constexpr usize kTile = 4;
+    const usize r_body = rows & ~(kTile - 1);
+    const usize c_body = cols & ~(kTile - 1);
+    for (usize rb = 0; rb < r_body; rb += kMacro) {
+        const usize r_lim = (rb + kMacro < r_body) ? (rb + kMacro) : r_body;
+        for (usize cb = 0; cb < c_body; cb += kMacro) {
+            const usize c_lim = (cb + kMacro < c_body) ? (cb + kMacro) : c_body;
+            for (usize r0 = rb; r0 < r_lim; r0 += kTile) {
+                const f32* sr0 = src + (r0 + 0) * src_ld;
+                const f32* sr1 = src + (r0 + 1) * src_ld;
+                const f32* sr2 = src + (r0 + 2) * src_ld;
+                const f32* sr3 = src + (r0 + 3) * src_ld;
+                for (usize c0 = cb; c0 < c_lim; c0 += kTile) {
+                    const auto v0 = hn::LoadU(d4, sr0 + c0);
+                    const auto v1 = hn::LoadU(d4, sr1 + c0);
+                    const auto v2 = hn::LoadU(d4, sr2 + c0);
+                    const auto v3 = hn::LoadU(d4, sr3 + c0);
+                    const auto a0 = hn::InterleaveLower(d4, v0, v1);
+                    const auto a1 = hn::InterleaveUpper(d4, v0, v1);
+                    const auto a2 = hn::InterleaveLower(d4, v2, v3);
+                    const auto a3 = hn::InterleaveUpper(d4, v2, v3);
+                    hn::StoreU(hn::BitCast(d4, hn::InterleaveLower(du64, hn::BitCast(du64, a0), hn::BitCast(du64, a2))), d4, dst + (c0 + 0) * dst_ld + r0);
+                    hn::StoreU(hn::BitCast(d4, hn::InterleaveUpper(du64, hn::BitCast(du64, a0), hn::BitCast(du64, a2))), d4, dst + (c0 + 1) * dst_ld + r0);
+                    hn::StoreU(hn::BitCast(d4, hn::InterleaveLower(du64, hn::BitCast(du64, a1), hn::BitCast(du64, a3))), d4, dst + (c0 + 2) * dst_ld + r0);
+                    hn::StoreU(hn::BitCast(d4, hn::InterleaveUpper(du64, hn::BitCast(du64, a1), hn::BitCast(du64, a3))), d4, dst + (c0 + 3) * dst_ld + r0);
+                }
+            }
+        }
+        if (c_body < cols) {
+            for (usize r = rb; r < r_lim; ++r) {
+                for (usize c = c_body; c < cols; ++c) dst[c * dst_ld + r] = src[r * src_ld + c];
+            }
+        }
+    }
+    for (usize r = r_body; r < rows; ++r) {
+        for (usize c = 0; c < cols; ++c) dst[c * dst_ld + r] = src[r * src_ld + c];
+    }
+#else
+    portable::transpose_complex_portable(src, src_ld, dst, dst_ld, rows, cols);
+#endif
+}
+
+template <typename Elem>
+void hwy_transpose_square_inplace_64bit(Elem* data, usize n) noexcept {
+    if (n <= 1) return;
+#if HWY_CAP_GE256
+    const hn::FixedTag<u64, 4> d4;
+    const hn::FixedTag<f32, 8> df8;
+    const hn::FixedTag<f64, 4> dd4;
+    constexpr usize kTile = 4;
+    const usize body = n & ~(kTile - 1);
+
+    auto ld4 = [&](usize elem_off) noexcept {
+        if constexpr (IsSame<Elem, c32>) {
+            return hn::BitCast(d4, hn::LoadU(df8, reinterpret_cast<const f32*>(data + elem_off)));
+        } else {
+            return hn::BitCast(d4, hn::LoadU(dd4, data + elem_off));
+        }
+    };
+    auto st4 = [&](usize elem_off, hn::Vec<decltype(d4)> v) noexcept {
+        if constexpr (IsSame<Elem, c32>) {
+            hn::StoreU(hn::BitCast(df8, v), df8, reinterpret_cast<f32*>(data + elem_off));
+        } else {
+            hn::StoreU(hn::BitCast(dd4, v), dd4, data + elem_off);
+        }
+    };
+
+    auto tx4x4 = [&](hn::Vec<decltype(d4)>& v0, hn::Vec<decltype(d4)>& v1,
+                     hn::Vec<decltype(d4)>& v2, hn::Vec<decltype(d4)>& v3) noexcept {
+        const auto t0 = hn::InterleaveLower(d4, v0, v1);
+        const auto t1 = hn::InterleaveUpper(d4, v0, v1);
+        const auto t2 = hn::InterleaveLower(d4, v2, v3);
+        const auto t3 = hn::InterleaveUpper(d4, v2, v3);
+        v0 = hn::ConcatLowerLower(d4, t2, t0);
+        v1 = hn::ConcatLowerLower(d4, t3, t1);
+        v2 = hn::ConcatUpperUpper(d4, t2, t0);
+        v3 = hn::ConcatUpperUpper(d4, t3, t1);
+    };
+
+    for (usize r0 = 0; r0 < body; r0 += kTile) {
+        {
+            auto v0 = ld4((r0 + 0) * n + r0);
+            auto v1 = ld4((r0 + 1) * n + r0);
+            auto v2 = ld4((r0 + 2) * n + r0);
+            auto v3 = ld4((r0 + 3) * n + r0);
+            tx4x4(v0, v1, v2, v3);
+            st4((r0 + 0) * n + r0, v0);
+            st4((r0 + 1) * n + r0, v1);
+            st4((r0 + 2) * n + r0, v2);
+            st4((r0 + 3) * n + r0, v3);
+        }
+        for (usize c0 = r0 + kTile; c0 < body; c0 += kTile) {
+            auto a0 = ld4((r0 + 0) * n + c0);
+            auto a1 = ld4((r0 + 1) * n + c0);
+            auto a2 = ld4((r0 + 2) * n + c0);
+            auto a3 = ld4((r0 + 3) * n + c0);
+
+            auto b0 = ld4((c0 + 0) * n + r0);
+            auto b1 = ld4((c0 + 1) * n + r0);
+            auto b2 = ld4((c0 + 2) * n + r0);
+            auto b3 = ld4((c0 + 3) * n + r0);
+
+            tx4x4(a0, a1, a2, a3);
+            tx4x4(b0, b1, b2, b3);
+
+            st4((r0 + 0) * n + c0, b0);
+            st4((r0 + 1) * n + c0, b1);
+            st4((r0 + 2) * n + c0, b2);
+            st4((r0 + 3) * n + c0, b3);
+
+            st4((c0 + 0) * n + r0, a0);
+            st4((c0 + 1) * n + r0, a1);
+            st4((c0 + 2) * n + r0, a2);
+            st4((c0 + 3) * n + r0, a3);
+        }
+    }
+    for (usize r = body; r < n; ++r) {
+        for (usize c = 0; c < r; ++c) {
+            const Elem tmp = data[r * n + c];
+            data[r * n + c] = data[c * n + r];
+            data[c * n + r] = tmp;
+        }
+    }
+#else
+    portable::transpose_square_inplace_portable(data, n);
+#endif
+}
+
+void hwy_transpose_square_inplace_f32(f32* data, usize n) noexcept {
+    if (n <= 1) return;
+#if HWY_CAP_GE256
+    const hn::FixedTag<f32, 8> d8;
+    const hn::FixedTag<u64, 4> du64;
+    constexpr usize kTile = 8;
+    const usize body = n & ~(kTile - 1);
+
+    auto tx8x8 = [&](hn::Vec<decltype(d8)>& v0, hn::Vec<decltype(d8)>& v1,
+                     hn::Vec<decltype(d8)>& v2, hn::Vec<decltype(d8)>& v3,
+                     hn::Vec<decltype(d8)>& v4, hn::Vec<decltype(d8)>& v5,
+                     hn::Vec<decltype(d8)>& v6, hn::Vec<decltype(d8)>& v7) noexcept {
+        const auto a0 = hn::InterleaveLower(d8, v0, v1);
+        const auto a1 = hn::InterleaveUpper(d8, v0, v1);
+        const auto a2 = hn::InterleaveLower(d8, v2, v3);
+        const auto a3 = hn::InterleaveUpper(d8, v2, v3);
+        const auto a4 = hn::InterleaveLower(d8, v4, v5);
+        const auto a5 = hn::InterleaveUpper(d8, v4, v5);
+        const auto a6 = hn::InterleaveLower(d8, v6, v7);
+        const auto a7 = hn::InterleaveUpper(d8, v6, v7);
+
+        const auto b0 = hn::BitCast(d8, hn::InterleaveLower(du64, hn::BitCast(du64, a0), hn::BitCast(du64, a2)));
+        const auto b1 = hn::BitCast(d8, hn::InterleaveUpper(du64, hn::BitCast(du64, a0), hn::BitCast(du64, a2)));
+        const auto b2 = hn::BitCast(d8, hn::InterleaveLower(du64, hn::BitCast(du64, a1), hn::BitCast(du64, a3)));
+        const auto b3 = hn::BitCast(d8, hn::InterleaveUpper(du64, hn::BitCast(du64, a1), hn::BitCast(du64, a3)));
+        const auto b4 = hn::BitCast(d8, hn::InterleaveLower(du64, hn::BitCast(du64, a4), hn::BitCast(du64, a6)));
+        const auto b5 = hn::BitCast(d8, hn::InterleaveUpper(du64, hn::BitCast(du64, a4), hn::BitCast(du64, a6)));
+        const auto b6 = hn::BitCast(d8, hn::InterleaveLower(du64, hn::BitCast(du64, a5), hn::BitCast(du64, a7)));
+        const auto b7 = hn::BitCast(d8, hn::InterleaveUpper(du64, hn::BitCast(du64, a5), hn::BitCast(du64, a7)));
+
+        v0 = hn::ConcatLowerLower(d8, b4, b0);
+        v1 = hn::ConcatLowerLower(d8, b5, b1);
+        v2 = hn::ConcatLowerLower(d8, b6, b2);
+        v3 = hn::ConcatLowerLower(d8, b7, b3);
+        v4 = hn::ConcatUpperUpper(d8, b4, b0);
+        v5 = hn::ConcatUpperUpper(d8, b5, b1);
+        v6 = hn::ConcatUpperUpper(d8, b6, b2);
+        v7 = hn::ConcatUpperUpper(d8, b7, b3);
+    };
+
+    for (usize r0 = 0; r0 < body; r0 += kTile) {
+        {
+            auto v0 = hn::LoadU(d8, data + (r0 + 0) * n + r0);
+            auto v1 = hn::LoadU(d8, data + (r0 + 1) * n + r0);
+            auto v2 = hn::LoadU(d8, data + (r0 + 2) * n + r0);
+            auto v3 = hn::LoadU(d8, data + (r0 + 3) * n + r0);
+            auto v4 = hn::LoadU(d8, data + (r0 + 4) * n + r0);
+            auto v5 = hn::LoadU(d8, data + (r0 + 5) * n + r0);
+            auto v6 = hn::LoadU(d8, data + (r0 + 6) * n + r0);
+            auto v7 = hn::LoadU(d8, data + (r0 + 7) * n + r0);
+            tx8x8(v0, v1, v2, v3, v4, v5, v6, v7);
+            hn::StoreU(v0, d8, data + (r0 + 0) * n + r0);
+            hn::StoreU(v1, d8, data + (r0 + 1) * n + r0);
+            hn::StoreU(v2, d8, data + (r0 + 2) * n + r0);
+            hn::StoreU(v3, d8, data + (r0 + 3) * n + r0);
+            hn::StoreU(v4, d8, data + (r0 + 4) * n + r0);
+            hn::StoreU(v5, d8, data + (r0 + 5) * n + r0);
+            hn::StoreU(v6, d8, data + (r0 + 6) * n + r0);
+            hn::StoreU(v7, d8, data + (r0 + 7) * n + r0);
+        }
+        for (usize c0 = r0 + kTile; c0 < body; c0 += kTile) {
+            auto a0 = hn::LoadU(d8, data + (r0 + 0) * n + c0);
+            auto a1 = hn::LoadU(d8, data + (r0 + 1) * n + c0);
+            auto a2 = hn::LoadU(d8, data + (r0 + 2) * n + c0);
+            auto a3 = hn::LoadU(d8, data + (r0 + 3) * n + c0);
+            auto a4 = hn::LoadU(d8, data + (r0 + 4) * n + c0);
+            auto a5 = hn::LoadU(d8, data + (r0 + 5) * n + c0);
+            auto a6 = hn::LoadU(d8, data + (r0 + 6) * n + c0);
+            auto a7 = hn::LoadU(d8, data + (r0 + 7) * n + c0);
+
+            auto b0 = hn::LoadU(d8, data + (c0 + 0) * n + r0);
+            auto b1 = hn::LoadU(d8, data + (c0 + 1) * n + r0);
+            auto b2 = hn::LoadU(d8, data + (c0 + 2) * n + r0);
+            auto b3 = hn::LoadU(d8, data + (c0 + 3) * n + r0);
+            auto b4 = hn::LoadU(d8, data + (c0 + 4) * n + r0);
+            auto b5 = hn::LoadU(d8, data + (c0 + 5) * n + r0);
+            auto b6 = hn::LoadU(d8, data + (c0 + 6) * n + r0);
+            auto b7 = hn::LoadU(d8, data + (c0 + 7) * n + r0);
+
+            tx8x8(a0, a1, a2, a3, a4, a5, a6, a7);
+            tx8x8(b0, b1, b2, b3, b4, b5, b6, b7);
+
+            hn::StoreU(b0, d8, data + (r0 + 0) * n + c0);
+            hn::StoreU(b1, d8, data + (r0 + 1) * n + c0);
+            hn::StoreU(b2, d8, data + (r0 + 2) * n + c0);
+            hn::StoreU(b3, d8, data + (r0 + 3) * n + c0);
+            hn::StoreU(b4, d8, data + (r0 + 4) * n + c0);
+            hn::StoreU(b5, d8, data + (r0 + 5) * n + c0);
+            hn::StoreU(b6, d8, data + (r0 + 6) * n + c0);
+            hn::StoreU(b7, d8, data + (r0 + 7) * n + c0);
+
+            hn::StoreU(a0, d8, data + (c0 + 0) * n + r0);
+            hn::StoreU(a1, d8, data + (c0 + 1) * n + r0);
+            hn::StoreU(a2, d8, data + (c0 + 2) * n + r0);
+            hn::StoreU(a3, d8, data + (c0 + 3) * n + r0);
+            hn::StoreU(a4, d8, data + (c0 + 4) * n + r0);
+            hn::StoreU(a5, d8, data + (c0 + 5) * n + r0);
+            hn::StoreU(a6, d8, data + (c0 + 6) * n + r0);
+            hn::StoreU(a7, d8, data + (c0 + 7) * n + r0);
+        }
+    }
+    for (usize r = body; r < n; ++r) {
+        for (usize c = 0; c < r; ++c) {
+            const f32 tmp = data[r * n + c];
+            data[r * n + c] = data[c * n + r];
+            data[c * n + r] = tmp;
+        }
+    }
+#else
+    portable::transpose_square_inplace_portable(data, n);
+#endif
+}
+
+void hwy_transpose_square_inplace_c64(c64* data, usize n) noexcept {
+    if (n <= 1) return;
+#if HWY_CAP_GE256
+    const hn::FixedTag<f64, 4> d4;
+    constexpr usize kTile = 2;
+    const usize body = n & ~(kTile - 1);
+    auto* raw = reinterpret_cast<f64*>(data);
+
+    for (usize r0 = 0; r0 < body; r0 += kTile) {
+        {
+            const auto v0 = hn::LoadU(d4, raw + (r0 + 0) * (2 * n) + 2 * r0);
+            const auto v1 = hn::LoadU(d4, raw + (r0 + 1) * (2 * n) + 2 * r0);
+            hn::StoreU(hn::ConcatLowerLower(d4, v1, v0), d4, raw + (r0 + 0) * (2 * n) + 2 * r0);
+            hn::StoreU(hn::ConcatUpperUpper(d4, v1, v0), d4, raw + (r0 + 1) * (2 * n) + 2 * r0);
+        }
+        for (usize c0 = r0 + kTile; c0 < body; c0 += kTile) {
+            const auto a0 = hn::LoadU(d4, raw + (r0 + 0) * (2 * n) + 2 * c0);
+            const auto a1 = hn::LoadU(d4, raw + (r0 + 1) * (2 * n) + 2 * c0);
+            const auto b0 = hn::LoadU(d4, raw + (c0 + 0) * (2 * n) + 2 * r0);
+            const auto b1 = hn::LoadU(d4, raw + (c0 + 1) * (2 * n) + 2 * r0);
+
+            hn::StoreU(hn::ConcatLowerLower(d4, b1, b0), d4, raw + (r0 + 0) * (2 * n) + 2 * c0);
+            hn::StoreU(hn::ConcatUpperUpper(d4, b1, b0), d4, raw + (r0 + 1) * (2 * n) + 2 * c0);
+            hn::StoreU(hn::ConcatLowerLower(d4, a1, a0), d4, raw + (c0 + 0) * (2 * n) + 2 * r0);
+            hn::StoreU(hn::ConcatUpperUpper(d4, a1, a0), d4, raw + (c0 + 1) * (2 * n) + 2 * r0);
+        }
+    }
+    for (usize r = body; r < n; ++r) {
+        for (usize c = 0; c < r; ++c) {
+            const c64 tmp = data[r * n + c];
+            data[r * n + c] = data[c * n + r];
+            data[c * n + r] = tmp;
+        }
+    }
+#else
+    portable::transpose_square_inplace_portable(data, n);
 #endif
 }
 
@@ -895,6 +1396,30 @@ void TransposeC32(const c32* src, usize src_ld, c32* dst, usize dst_ld, usize ro
     hwy_transpose_c32(src, src_ld, dst, dst_ld, rows, cols);
 }
 
+void TransposeF64(const f64* src, usize src_ld, f64* dst, usize dst_ld, usize rows, usize cols) {
+    hwy_transpose_f64(src, src_ld, dst, dst_ld, rows, cols);
+}
+
+void TransposeF32(const f32* src, usize src_ld, f32* dst, usize dst_ld, usize rows, usize cols) {
+    hwy_transpose_f32(src, src_ld, dst, dst_ld, rows, cols);
+}
+
+void TransposeSqInplaceF64(f64* data, usize n) {
+    hwy_transpose_square_inplace_64bit(data, n);
+}
+
+void TransposeSqInplaceF32(f32* data, usize n) {
+    hwy_transpose_square_inplace_f32(data, n);
+}
+
+void TransposeSqInplaceC64(c64* data, usize n) {
+    hwy_transpose_square_inplace_c64(data, n);
+}
+
+void TransposeSqInplaceC32(c32* data, usize n) {
+    hwy_transpose_square_inplace_64bit(data, n);
+}
+
 void SixStepTwiddleMulF64(const c64* src, c64* dst, usize n1,
                           const f64* ar, const f64* ai, const f64* fr, const f64* fi, FftDirection dir) {
     if (dir == FftDirection::Forward) {
@@ -941,6 +1466,12 @@ HWY_EXPORT(IrfftTwistAosRangeF64);
 HWY_EXPORT(IrfftTwistAosRangeF32);
 HWY_EXPORT(TransposeC64);
 HWY_EXPORT(TransposeC32);
+HWY_EXPORT(TransposeF64);
+HWY_EXPORT(TransposeF32);
+HWY_EXPORT(TransposeSqInplaceF64);
+HWY_EXPORT(TransposeSqInplaceF32);
+HWY_EXPORT(TransposeSqInplaceC64);
+HWY_EXPORT(TransposeSqInplaceC32);
 HWY_EXPORT(SixStepTwiddleMulF64);
 HWY_EXPORT(SixStepTwiddleMulF32);
 
@@ -1074,6 +1605,34 @@ void transpose_complex(const c32* src, usize src_ld,
                        c32* dst, usize dst_ld,
                        usize rows, usize cols) noexcept {
     HWY_DYNAMIC_DISPATCH(TransposeC32)(src, src_ld, dst, dst_ld, rows, cols);
+}
+
+void transpose_real(const f64* src, usize src_ld,
+                    f64* dst, usize dst_ld,
+                    usize rows, usize cols) noexcept {
+    HWY_DYNAMIC_DISPATCH(TransposeF64)(src, src_ld, dst, dst_ld, rows, cols);
+}
+
+void transpose_real(const f32* src, usize src_ld,
+                    f32* dst, usize dst_ld,
+                    usize rows, usize cols) noexcept {
+    HWY_DYNAMIC_DISPATCH(TransposeF32)(src, src_ld, dst, dst_ld, rows, cols);
+}
+
+void transpose_square_inplace(f64* data, usize n) noexcept {
+    HWY_DYNAMIC_DISPATCH(TransposeSqInplaceF64)(data, n);
+}
+
+void transpose_square_inplace(f32* data, usize n) noexcept {
+    HWY_DYNAMIC_DISPATCH(TransposeSqInplaceF32)(data, n);
+}
+
+void transpose_square_inplace(c64* data, usize n) noexcept {
+    HWY_DYNAMIC_DISPATCH(TransposeSqInplaceC64)(data, n);
+}
+
+void transpose_square_inplace(c32* data, usize n) noexcept {
+    HWY_DYNAMIC_DISPATCH(TransposeSqInplaceC32)(data, n);
 }
 
 void six_step_twiddle_mul_store(const c64* src, c64* dst, usize n1,

@@ -20,7 +20,7 @@ if(NOT TARGET keel::keel)
     FetchContent_Declare(
         keel
         GIT_REPOSITORY https://github.com/keelcpp/keel.git
-        GIT_TAG        fccb8894e160e2647ef71badcc3cb358262c13cb
+        GIT_TAG        c9930aa5887865c84c64091fdee76207a967f14b
     )
     FetchContent_MakeAvailable(keel)
 endif()
@@ -55,6 +55,8 @@ endif()
 
 set(KEEL_FFT_SOURCES
     src/fft.cpp
+    src/fft_3d.cpp
+    src/fft_dct_transpose.cpp
 )
 
 if(KEEL_FFT_WITH_HIGHWAY)
@@ -128,7 +130,7 @@ keel_enforce_guidelines(keel_fft
     ALLOW_STDEXCEPT OFF
     HEADERS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/include"
     SCAN_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    EXCLUDE_FILES "${CMAKE_CURRENT_SOURCE_DIR}/include/keel/fft_interop_std.h"
+    EXCLUDE_FILES "fft_interop_std\\.h$"
     ALLOWED_ANGLE_PREFIXES "hwy/"
     STANDALONE_HEADERS ${KEEL_FFT_BUILD_TESTS}
     TEST_NAME test_guidelines_headers

@@ -207,6 +207,10 @@ template <typename T>
         } else {
             if (c2 == 1) {
                 radices[rcount++] = 2;
+            } else if (prefer_r8_first && c2 == 7) {
+                radices[rcount++] = 8;
+                radices[rcount++] = 8;
+                radices[rcount++] = 2;
             } else {
                 const usize n8 = (c2 - 4) / 3;
                 if (prefer_r8_first) {
@@ -480,13 +484,25 @@ void irfft_twist_aos_range(const c32* half_src, usize n,
                            const f32* fine_re, const f32* fine_im,
                            c32* z, usize pair_beg, usize pair_end) noexcept;
 
-// SIMD-accelerated cache-blocked 2-D complex matrix/panel transpose (`[rows x cols]` -> `[cols x rows]`).
+// SIMD-accelerated cache-blocked 2-D matrix/panel transpose (`[rows x cols]` -> `[cols x rows]`).
 void transpose_complex(const c64* src, usize src_ld,
                        c64* dst, usize dst_ld,
                        usize rows, usize cols) noexcept;
 void transpose_complex(const c32* src, usize src_ld,
                        c32* dst, usize dst_ld,
                        usize rows, usize cols) noexcept;
+
+void transpose_real(const f64* src, usize src_ld,
+                    f64* dst, usize dst_ld,
+                    usize rows, usize cols) noexcept;
+void transpose_real(const f32* src, usize src_ld,
+                    f32* dst, usize dst_ld,
+                    usize rows, usize cols) noexcept;
+
+void transpose_square_inplace(f64* data, usize n) noexcept;
+void transpose_square_inplace(f32* data, usize n) noexcept;
+void transpose_square_inplace(c64* data, usize n) noexcept;
+void transpose_square_inplace(c32* data, usize n) noexcept;
 
 // Fused Six-Step Phase-1 row twiddle multiply (`dst[k1] = src[k1] * exp(sign * 2*pi*i * n2 * k1 / N)`).
 void six_step_twiddle_mul_store(const c64* src, c64* dst, usize n1,
@@ -497,5 +513,123 @@ void six_step_twiddle_mul_store(const c32* src, c32* dst, usize n1,
                                 const f32* anchor_re, const f32* anchor_im,
                                 const f32* fine_re, const f32* fine_im,
                                 FftDirection dir) noexcept;
+
+// ============================================================================
+// Shared Internal Scheduling, Tiling, Twiddle & Plan-Cache Helpers
+// ============================================================================
+
+inline constexpr usize kMaxCachedFftLen = usize{1} << 22; // 4,194,304
+inline constexpr usize kMinParallelOpsF64 = 96 * 1024;
+inline constexpr usize kMinParallelOpsF32 = 160 * 1024;
+
+template <typename T>
+[[nodiscard]] constexpr usize min_parallel_ops() noexcept {
+    return IsSame<T, f64> ? kMinParallelOpsF64 : kMinParallelOpsF32;
+}
+
+inline void split_range(usize total, u32 tid, u32 nthreads, usize& beg, usize& end) noexcept {
+    if (nthreads == 0u || tid >= nthreads || total == 0) {
+        beg = 0;
+        end = 0;
+        return;
+    }
+    const usize p = as<usize>(nthreads);
+    const usize i = as<usize>(tid);
+    const usize base = total / p;
+    const usize rem = total % p;
+    beg = i * base + ((i < rem) ? i : rem);
+    end = beg + base + ((i < rem) ? usize{1} : usize{0});
+}
+
+[[nodiscard]] u32 effective_fft_threads(usize work_units, usize min_units_per_thread,
+                                        bool allow_threads, u32 max_cap = 0u) noexcept;
+
+[[nodiscard]] inline usize approx_fft_ops(usize count_1d, usize len) noexcept {
+    if (count_1d == 0 || len <= 1) return 0;
+    usize lg = 1;
+    usize v = len;
+    while (v > 2) {
+        v >>= 1;
+        ++lg;
+    }
+    return sat_mul(count_1d, sat_mul(len, lg));
+}
+
+[[nodiscard]] constexpr usize padded_2d_stride(usize len) noexcept {
+    return ((len & 31) == 0 && len >= 64) ? (len + 4) : len;
+}
+
+template <typename T>
+[[nodiscard]] constexpr usize min_panel_width() noexcept {
+    return 64 / sizeof(Complex<T>);
+}
+
+template <typename T>
+[[nodiscard]] constexpr usize choose_panel_width(usize col_len, usize total_cols = 0,
+                                                 u32 nthreads = 1u) noexcept {
+    constexpr usize kMinCacheLineCols = min_panel_width<T>();
+    constexpr usize kMaxCols = IsSame<T, f64> ? usize{16} : usize{32};
+    constexpr usize kTargetBytes = 256 * 1024;
+    usize b = kMinCacheLineCols;
+    if (col_len > 0) {
+        const usize row_bytes = col_len * sizeof(Complex<T>);
+        const usize raw = kTargetBytes / (row_bytes > 0 ? row_bytes : 1);
+        if (raw >= kMaxCols) {
+            b = kMaxCols;
+        } else if (raw >= 16) {
+            b = 16;
+        } else if (raw >= 8) {
+            b = 8;
+        }
+    }
+    if (nthreads > 1u && total_cols > 0) {
+        const usize target_panels = as<usize>(nthreads) * 4;
+        while (b > kMinCacheLineCols && total_cols < target_panels * b) {
+            b >>= 1;
+        }
+        if (b < kMinCacheLineCols) b = kMinCacheLineCols;
+    }
+    return b;
+}
+
+[[nodiscard]] inline bool byte_ranges_overlap(const void* a, usize a_bytes,
+                                              const void* b, usize b_bytes) noexcept {
+    if (a_bytes == 0 || b_bytes == 0) return false;
+    const auto* a_beg = static_cast<const u8*>(a);
+    const auto* b_beg = static_cast<const u8*>(b);
+    return (a_beg < b_beg + b_bytes) && (b_beg < a_beg + a_bytes);
+}
+
+[[nodiscard]] Allocator* plan_cache_allocator() noexcept;
+
+void populate_linear_twiddles_f64(f64* wr, f64* wi, usize len, f64 step_angle) noexcept;
+void populate_linear_twiddles_f32(f32* wr, f32* wi, usize len, f64 step_angle) noexcept;
+
+template <typename T>
+inline void populate_linear_twiddles(T* wr, T* wi, usize len, f64 step_angle) noexcept {
+    if constexpr (IsSame<T, f64>) {
+        populate_linear_twiddles_f64(wr, wi, len, step_angle);
+    } else {
+        populate_linear_twiddles_f32(wr, wi, len, step_angle);
+    }
+}
+
+template <typename T>
+struct PlanHolder {
+    FftPlan1DT<T> owned{};
+    const FftPlan1DT<T>* ptr = nullptr;
+};
+
+[[nodiscard]] Result<PlanHolder<f64>> acquire_plan_1d_f64(usize n);
+[[nodiscard]] Result<PlanHolder<f32>> acquire_plan_1d_f32(usize n);
+
+template <typename T>
+[[nodiscard]] inline Result<PlanHolder<T>> acquire_plan(usize n) {
+    if constexpr (IsSame<T, f64>) {
+        return acquire_plan_1d_f64(n);
+    } else {
+        return acquire_plan_1d_f32(n);
+    }
+}
 
 } // namespace keel::fft::detail

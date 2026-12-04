@@ -9,124 +9,46 @@
 
 namespace keel::fft {
 
+using detail::PlanHolder;
+using detail::acquire_plan;
+using detail::approx_fft_ops;
+using detail::byte_ranges_overlap;
+using detail::choose_panel_width;
+using detail::effective_fft_threads;
+using detail::kMaxCachedFftLen;
+using detail::min_panel_width;
+using detail::min_parallel_ops;
+using detail::padded_2d_stride;
+using detail::populate_linear_twiddles;
+using detail::split_range;
+
 namespace {
 
 // ============================================================================
-// Thread Configuration & Work-Proportional Team Sizing
+// Thread Configuration & Cache-Set Sizing
 // ============================================================================
 
 Atomic<u32> g_configured_threads{0u};
 
-inline void split_range(usize total, u32 tid, u32 nthreads, usize& beg, usize& end) noexcept {
-    if (nthreads == 0u || tid >= nthreads || total == 0) {
-        beg = 0;
-        end = 0;
-        return;
-    }
-    const usize p = as<usize>(nthreads);
-    const usize i = as<usize>(tid);
-    const usize base = total / p;
-    const usize rem = total % p;
-    beg = i * base + ((i < rem) ? i : rem);
-    end = beg + base + ((i < rem) ? usize{1} : usize{0});
-}
-
-[[nodiscard]] inline u32 effective_fft_threads(usize work_units, usize min_units_per_thread,
-                                               bool allow_threads, u32 max_cap = 0u) noexcept {
-#if defined(KEEL_FFT_WITH_THREADS)
-    if (!allow_threads) return 1u;
-    if (min_units_per_thread > 0 && work_units < 2 * min_units_per_thread) return 1u;
-    if (keel::in_parallel_region()) return 1u;
-
-    u32 avail = get_num_threads();
-    if (avail <= 1u) return 1u;
-    if (max_cap > 0u && max_cap < avail) avail = max_cap;
-    if (min_units_per_thread > 0) {
-        const usize by_work = work_units / min_units_per_thread;
-        if (by_work < as<usize>(avail)) {
-            avail = as<u32>(by_work);
-        }
-    }
-    return (avail > 1u) ? avail : 1u;
-#else
-    (void)work_units;
-    (void)min_units_per_thread;
-    (void)allow_threads;
-    (void)max_cap;
-    return 1u;
-#endif
-}
-
-// Minimum approximate complex butterfly-equivalents (`N * log2(N)`) to amortize thread wakeup (~1.5 us)
-inline constexpr usize kMinParallelOpsF64 = 96 * 1024;
-inline constexpr usize kMinParallelOpsF32 = 160 * 1024;
-
-template <typename T>
-[[nodiscard]] constexpr usize min_parallel_ops() noexcept {
-    return IsSame<T, f64> ? kMinParallelOpsF64 : kMinParallelOpsF32;
-}
-
-[[nodiscard]] inline usize approx_fft_ops(usize count_1d, usize len) noexcept {
-    if (count_1d == 0 || len <= 1) return 0;
-    usize lg = 1;
-    usize v = len;
-    while (v > 2) {
-        v >>= 1;
-        ++lg;
-    }
-    return detail::sat_mul(count_1d, detail::sat_mul(len, lg));
-}
-
-// ============================================================================
-// Cache-Set Skewed Strides & L2 Panel Width Selection
-// ============================================================================
-
-[[nodiscard]] constexpr usize padded_2d_stride(usize len) noexcept {
-    return ((len & 31) == 0 && len >= 64) ? (len + 4) : len;
-}
-
 template <typename T>
 [[nodiscard]] constexpr usize max_direct_l2_stockham_len() noexcept {
-    // Up to 32K `c64` (512 KB) or 64K `c32` (512 KB), single-threaded direct Stockham stays L2-resident
-    // and avoids Six-Step panel transposes; multi-threaded calls still use Six-Step across cores.
-    return IsSame<T, f32> ? usize{65536} : usize{32768};
+    // Up to 16K `c64` (256 KB) or 32K `c32` (256 KB), single-threaded direct Stockham stays L2-resident
+    // without 64 KB 8-way L1D conflict thrashing; larger sizes (`>= 32K` f64, `>= 64K` f32) use Six-Step!
+    return IsSame<T, f32> ? usize{32768} : usize{16384};
 }
 
 template <typename T>
-[[nodiscard]] constexpr usize min_panel_width() noexcept {
-    return 64 / sizeof(Complex<T>); // 4 for c64, 8 for c32 (one full 64-byte cache line)
+[[nodiscard]] constexpr usize max_stack_stockham_len() noexcept {
+    return 512;
 }
 
-template <typename T>
-[[nodiscard]] constexpr usize choose_panel_width(usize col_len, usize total_cols = 0,
-                                                 u32 nthreads = 1u) noexcept {
-    // Target `col_len * B * sizeof(Complex<T>) <= 256 KB` (fits comfortably in private L2 cache)
-    // while keeping `B * sizeof(Complex<T>) >= 64 bytes` (at least one full cache line per row).
-    constexpr usize kMinCacheLineCols = min_panel_width<T>();
-    constexpr usize kMaxCols = IsSame<T, f64> ? usize{16} : usize{32};
-    constexpr usize kTargetBytes = 256 * 1024;
-    usize b = kMinCacheLineCols;
-    if (col_len > 0) {
-        const usize row_bytes = col_len * sizeof(Complex<T>);
-        const usize raw = kTargetBytes / (row_bytes > 0 ? row_bytes : 1);
-        if (raw >= kMaxCols) {
-            b = kMaxCols;
-        } else if (raw >= 16) {
-            b = 16;
-        } else if (raw >= 8) {
-            b = 8;
-        }
-    }
-    // Narrow panel width down to `kMinCacheLineCols` when multi-threaded so all cores get balanced panels
-    if (nthreads > 1u && total_cols > 0) {
-        const usize target_panels = as<usize>(nthreads) * 4;
-        while (b > kMinCacheLineCols && total_cols < target_panels * b) {
-            b >>= 1;
-        }
-        if (b < kMinCacheLineCols) b = kMinCacheLineCols;
-    }
-    return b;
-}
+#if defined(_MSC_VER)
+#define KEEL_FFT_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+#define KEEL_FFT_NOINLINE __attribute__((noinline))
+#else
+#define KEEL_FFT_NOINLINE
+#endif
 
 // ============================================================================
 // Dedicated System Allocator for Bounded Thread-Local Plan Cache
@@ -134,7 +56,6 @@ template <typename T>
 
 constexpr usize kCacheHeaderBytes = 64;
 constexpr usize kPlanLruCapacity = 24;
-constexpr usize kMaxCachedFftLen = usize{1} << 22; // 4,194,304 (Six-Step plans are compact!)
 
 void* cache_sys_alloc(void* /*ctx*/, usize size, usize align) noexcept {
     if (size == 0) return nullptr;
@@ -198,7 +119,7 @@ void populate_linear_twiddles_blocks(T* wr, T* wi, usize len, f64 step_angle,
 }
 
 template <typename T>
-void populate_linear_twiddles(T* wr, T* wi, usize len, f64 step_angle) noexcept {
+void populate_linear_twiddles_impl(T* wr, T* wi, usize len, f64 step_angle) noexcept {
     if (len == 0) return;
     wr[0] = T(1);
     wi[0] = T(0);
@@ -237,8 +158,8 @@ void populate_stage_twiddles(const detail::StockhamStage* stages, usize stage_co
         T* wr = tw_re + stages[s].tw_off;
         T* wi = tw_im + stages[s].tw_off;
         for (usize p = 1; p < r; ++p) {
-            populate_linear_twiddles<T>(wr + (p - 1) * l, wi + (p - 1) * l,
-                                        l, base_angle * as<f64>(p));
+            populate_linear_twiddles_impl<T>(wr + (p - 1) * l, wi + (p - 1) * l,
+                                             l, base_angle * as<f64>(p));
         }
     }
 }
@@ -247,14 +168,6 @@ template <typename T>
 [[nodiscard]] constexpr bool is_direct_codelet_len(usize n) noexcept {
     return n == 1 || n == 2 || n == 3 || n == 4 || n == 5 || n == 7 || n == 8 ||
            n == 16 || n == 32 || n == 64;
-}
-
-[[nodiscard]] inline bool byte_ranges_overlap(const void* a, usize a_bytes,
-                                              const void* b, usize b_bytes) noexcept {
-    if (a_bytes == 0 || b_bytes == 0) return false;
-    const auto* a_beg = static_cast<const u8*>(a);
-    const auto* b_beg = static_cast<const u8*>(b);
-    return (a_beg < b_beg + b_bytes) && (b_beg < a_beg + a_bytes);
 }
 
 [[nodiscard]] bool compute_max_index(usize outer_count, usize outer_step,
@@ -505,7 +418,7 @@ struct FftPlan1DT<T>::Impl {
                 }
             }
             impl->populate_six_step_tables();
-            // For L2-resident sizes (`<= 32K` f64, `<= 64K` f32), also build direct Stockham stages
+            // For L1/L2-resident sizes (`<= 4K` f64, `<= 8K` f32), also build direct Stockham stages
             // so `1T` / RT `Arena&` calls skip Six-Step panel transposes while `MT` calls use Six-Step!
             const bool r8_first = IsSame<T, f32> && (len <= 4096);
             if (len <= max_direct_l2_stockham_len<T>() &&
@@ -587,7 +500,7 @@ struct FftPlan1DT<T>::Impl {
             }
             const usize w_count = (half >> 1) + 1;
             const usize na = (w_count + detail::kRfftAnchorBlock - 1) >> detail::kRfftAnchorShift;
-            const usize nf = (w_count <= detail::kRfftAnchorBlock) ? w_count : detail::kRfftFineCount;
+            const usize nf = detail::kRfftFineCount;
             impl->rfft_anchor_re.resize(na);
             impl->rfft_anchor_im.resize(na);
             impl->rfft_fine_re.resize(nf);
@@ -798,6 +711,57 @@ struct FftPlan1DT<T>::Impl {
         }
     }
 
+    KEEL_FFT_NOINLINE void exec_stockham_stack_c2c(const Complex<T>* src, Complex<T>* dst,
+                                                   FftDirection dir, T scale) const noexcept {
+        constexpr usize kMaxStackSkew = detail::soa_skew_stride<T>(max_stack_stockham_len<T>());
+        alignas(64) T stack_work[4 * kMaxStackSkew];
+        const usize skew = detail::soa_skew_stride<T>(n);
+        detail::stockham_exec_aos(src, dst, stages, stage_count, tw_re.data(), tw_im.data(),
+                                  stack_work, skew, dir, scale);
+    }
+
+    KEEL_FFT_NOINLINE void exec_rfft_stack_even(const T* real_src, Complex<T>* dst,
+                                                T scale, bool full_complex_tail) const noexcept {
+        const usize half = n >> 1;
+        constexpr usize kMaxStackSkew = detail::soa_skew_stride<T>(max_stack_stockham_len<T>());
+        alignas(64) T stack_z[4 * kMaxStackSkew];
+        const usize skew = detail::soa_skew_stride<T>(half);
+        T* z_re = stack_z;
+        T* z_im = stack_z + skew;
+        T* tmp_re = stack_z + 2 * skew;
+        T* tmp_im = stack_z + 3 * skew;
+        detail::stockham_exec_aos_to_soa(
+            reinterpret_cast<const Complex<T>*>(real_src), z_re, z_im,
+            half_impl->stages, half_impl->stage_count,
+            half_impl->tw_re.data(), half_impl->tw_im.data(),
+            tmp_re, tmp_im, FftDirection::Forward);
+        detail::rfft_untwist(z_re, z_im, n,
+                             rfft_anchor_re.data(), rfft_anchor_im.data(),
+                             rfft_fine_re.data(), rfft_fine_im.data(),
+                             scale, dst, full_complex_tail);
+    }
+
+    KEEL_FFT_NOINLINE void exec_irfft_stack_even(const Complex<T>* half_src, T* real_dst,
+                                                 T scale) const noexcept {
+        const usize half = n >> 1;
+        constexpr usize kMaxStackSkew = detail::soa_skew_stride<T>(max_stack_stockham_len<T>());
+        alignas(64) T stack_z[4 * kMaxStackSkew];
+        const usize skew = detail::soa_skew_stride<T>(half);
+        T* z_re = stack_z;
+        T* z_im = stack_z + skew;
+        T* tmp_re = stack_z + 2 * skew;
+        T* tmp_im = stack_z + 3 * skew;
+        detail::irfft_twist(half_src, n,
+                            rfft_anchor_re.data(), rfft_anchor_im.data(),
+                            rfft_fine_re.data(), rfft_fine_im.data(),
+                            z_re, z_im);
+        detail::stockham_exec_soa_to_aos(
+            z_re, z_im, reinterpret_cast<Complex<T>*>(real_dst),
+            half_impl->stages, half_impl->stage_count,
+            half_impl->tw_re.data(), half_impl->tw_im.data(),
+            tmp_re, tmp_im, FftDirection::Inverse, T(2) * scale);
+    }
+
     // Core C2C dispatcher:
     // - When `explicit_scratch != nullptr` and `!allow_threads`: deterministic 1-thread real-time path on `*explicit_scratch`.
     // - When `allow_threads`: uses `keel::parallel_team` when transform size exceeds profitability threshold.
@@ -806,19 +770,15 @@ struct FftPlan1DT<T>::Impl {
                            Arena* explicit_scratch, bool allow_threads) const noexcept {
         const usize use_len = (src_len < n) ? src_len : n;
 
-        // 1. Direct small codelet fast-path (zero Arena overhead when `use_len == n`)
+        // 1. Direct small codelet fast-path (zero Arena overhead & zero __chkstk when isolated!)
         if (codelet && use_len == n) {
             detail::fft_small_codelet(src, dst, n, dir, scale);
             return;
         }
 
-        // 2. Stack-resident L1 fast-path for small/medium Stockham (`n <= 512`, `use_len == n`)
-        if (!use_six_step && algo == FftAlgorithm::Stockham && !codelet && use_len == n && n <= 512) {
-            constexpr usize kMaxStackSkew = detail::soa_skew_stride<T>(512);
-            alignas(64) T stack_work[4 * kMaxStackSkew];
-            const usize skew = detail::soa_skew_stride<T>(n);
-            detail::stockham_exec_aos(src, dst, stages, stage_count, tw_re.data(), tw_im.data(),
-                                      stack_work, skew, dir, scale);
+        // 2. Stack-resident L1 fast-path for small/medium Stockham (`n <= max_stack_stockham_len<T>()`, `use_len == n`)
+        if (!use_six_step && algo == FftAlgorithm::Stockham && !codelet && use_len == n && n <= max_stack_stockham_len<T>()) {
+            exec_stockham_stack_c2c(src, dst, dir, scale);
             return;
         }
 
@@ -1095,8 +1055,8 @@ struct FftPlan1DT<T>::Impl {
                                              static_cast<T*>(nullptr), static_cast<T*>(nullptr), dir);
             return;
         }
-        if (n <= 512) {
-            constexpr usize kMaxStackSkew = detail::soa_skew_stride<T>(512);
+        if (n <= max_stack_stockham_len<T>()) {
+            constexpr usize kMaxStackSkew = detail::soa_skew_stride<T>(max_stack_stockham_len<T>());
             alignas(64) T stack_tmp[2 * kMaxStackSkew];
             const usize skew = detail::soa_skew_stride<T>(n);
             detail::stockham_exec_aos_to_soa(src, dst_re, dst_im, stages, stage_count,
@@ -1138,8 +1098,8 @@ struct FftPlan1DT<T>::Impl {
                                              static_cast<T*>(nullptr), static_cast<T*>(nullptr), dir, scale);
             return;
         }
-        if (n <= 512) {
-            constexpr usize kMaxStackSkew = detail::soa_skew_stride<T>(512);
+        if (n <= max_stack_stockham_len<T>()) {
+            constexpr usize kMaxStackSkew = detail::soa_skew_stride<T>(max_stack_stockham_len<T>());
             alignas(64) T stack_tmp[2 * kMaxStackSkew];
             const usize skew = detail::soa_skew_stride<T>(n);
             detail::stockham_exec_soa_to_aos(src_re, src_im, dst, stages, stage_count,
@@ -1170,7 +1130,14 @@ struct FftPlan1DT<T>::Impl {
             // Large Six-Step or Large Bluestein Half-Size RFFT (single parallel_team launch, zero `z_aos` copy!)
             if (half_impl->use_six_step || (half_impl->algo == FftAlgorithm::Bluestein && half_impl->conv_impl->use_six_step)) {
                 const usize ops = approx_fft_ops(1, half);
-                const u32 nt = effective_fft_threads(ops, min_parallel_ops<T>(), allow_threads);
+                u32 max_by_panels = 0u;
+                if (half_impl->use_six_step) {
+                    constexpr usize kMinCols = min_panel_width<T>();
+                    const usize min_p = keel::min((half_impl->six_n2 + kMinCols - 1) / kMinCols,
+                                                  (half_impl->six_n1 + kMinCols - 1) / kMinCols);
+                    max_by_panels = (min_p > 0) ? as<u32>(min_p) : 1u;
+                }
+                const u32 nt = effective_fft_threads(ops, min_parallel_ops<T>(), allow_threads, max_by_panels);
                 const bool prefer_direct_1t = (nt <= 1u) && half_impl->use_six_step && (half_impl->stage_count > 0);
 
                 if (!prefer_direct_1t) {
@@ -1239,24 +1206,9 @@ struct FftPlan1DT<T>::Impl {
                 }
             }
 
-            // Stack fast-path for small/medium even RFFT (`half <= 512`, `use_len == n`)
-            if (use_len == n && half <= 512 && half_impl->algo != FftAlgorithm::Bluestein) {
-                constexpr usize kMaxStackSkew = detail::soa_skew_stride<T>(512);
-                alignas(64) T stack_z[4 * kMaxStackSkew];
-                const usize skew = detail::soa_skew_stride<T>(half);
-                T* z_re = stack_z;
-                T* z_im = stack_z + skew;
-                T* tmp_re = stack_z + 2 * skew;
-                T* tmp_im = stack_z + 3 * skew;
-                detail::stockham_exec_aos_to_soa(
-                    reinterpret_cast<const Complex<T>*>(real_src.data()), z_re, z_im,
-                    half_impl->stages, half_impl->stage_count,
-                    half_impl->tw_re.data(), half_impl->tw_im.data(),
-                    tmp_re, tmp_im, FftDirection::Forward);
-                detail::rfft_untwist(z_re, z_im, n,
-                                     rfft_anchor_re.data(), rfft_anchor_im.data(),
-                                     rfft_fine_re.data(), rfft_fine_im.data(),
-                                     scale, dst, full_complex_tail);
+            // Stack fast-path for small/medium even RFFT (`half <= max_stack_stockham_len<T>()`, `use_len == n`)
+            if (use_len == n && half <= max_stack_stockham_len<T>() && half_impl->algo != FftAlgorithm::Bluestein) {
+                exec_rfft_stack_even(real_src.data(), dst, scale, full_complex_tail);
                 return;
             }
 
@@ -1330,7 +1282,14 @@ struct FftPlan1DT<T>::Impl {
         if (half_impl != nullptr) {
             if (half_impl->use_six_step || (half_impl->algo == FftAlgorithm::Bluestein && half_impl->conv_impl->use_six_step)) {
                 const usize ops = approx_fft_ops(1, half);
-                const u32 nt = effective_fft_threads(ops, min_parallel_ops<T>(), allow_threads);
+                u32 max_by_panels = 0u;
+                if (half_impl->use_six_step) {
+                    constexpr usize kMinCols = min_panel_width<T>();
+                    const usize min_p = keel::min((half_impl->six_n2 + kMinCols - 1) / kMinCols,
+                                                  (half_impl->six_n1 + kMinCols - 1) / kMinCols);
+                    max_by_panels = (min_p > 0) ? as<u32>(min_p) : 1u;
+                }
+                const u32 nt = effective_fft_threads(ops, min_parallel_ops<T>(), allow_threads, max_by_panels);
                 const bool prefer_direct_1t = (nt <= 1u) && half_impl->use_six_step && (half_impl->stage_count > 0);
 
                 if (!prefer_direct_1t) {
@@ -1386,23 +1345,8 @@ struct FftPlan1DT<T>::Impl {
                 }
             }
 
-            if (half <= 512 && half_impl->algo != FftAlgorithm::Bluestein) {
-                constexpr usize kMaxStackSkew = detail::soa_skew_stride<T>(512);
-                alignas(64) T stack_z[4 * kMaxStackSkew];
-                const usize skew = detail::soa_skew_stride<T>(half);
-                T* z_re = stack_z;
-                T* z_im = stack_z + skew;
-                T* tmp_re = stack_z + 2 * skew;
-                T* tmp_im = stack_z + 3 * skew;
-                detail::irfft_twist(half_src.data(), n,
-                                    rfft_anchor_re.data(), rfft_anchor_im.data(),
-                                    rfft_fine_re.data(), rfft_fine_im.data(),
-                                    z_re, z_im);
-                detail::stockham_exec_soa_to_aos(
-                    z_re, z_im, reinterpret_cast<Complex<T>*>(real_dst.data()),
-                    half_impl->stages, half_impl->stage_count,
-                    half_impl->tw_re.data(), half_impl->tw_im.data(),
-                    tmp_re, tmp_im, FftDirection::Inverse, T(2) * scale);
+            if (half <= max_stack_stockham_len<T>() && half_impl->algo != FftAlgorithm::Bluestein) {
+                exec_irfft_stack_even(half_src.data(), real_dst.data(), scale);
                 return Error::ok();
             }
 
@@ -1829,13 +1773,7 @@ namespace {
 // ============================================================================
 
 template <typename T>
-struct PlanHolder {
-    FftPlan1DT<T> owned{};
-    const FftPlan1DT<T>* ptr = nullptr;
-};
-
-template <typename T>
-[[nodiscard]] Result<PlanHolder<T>> acquire_plan(usize n) {
+[[nodiscard]] Result<PlanHolder<T>> acquire_plan_impl(usize n) {
     if (n == 0 || n > detail::kMaxFftLen) {
         return ErrorCode::InvalidArgument;
     }
@@ -1863,7 +1801,7 @@ template <typename T>
 template <typename T, typename Fn>
 [[nodiscard]] Error with_cached_plan(usize n, Allocator* /*alloc*/, Fn&& fn) {
     if (n == 0) return Error::ok();
-    KEEL_TRY_ASSIGN(PlanHolder<T> h, acquire_plan<T>(n));
+    KEEL_TRY_ASSIGN(PlanHolder<T> h, acquire_plan_impl<T>(n));
     return fn(*h.ptr);
 }
 
@@ -2989,5 +2927,48 @@ Error irfft_2d(RowMatRef<c32> half_src, FftNormalization norm, MutRowMatRef<f32>
     }
     return irfft_2d_canonical<f32>(half_src.flat(), dst.flat(), dst.rows(), dst.cols(), norm, nullptr, true, alloc);
 }
+
+namespace detail {
+
+u32 effective_fft_threads(usize work_units, usize min_units_per_thread,
+                          bool allow_threads, u32 max_cap) noexcept {
+#if defined(KEEL_FFT_WITH_THREADS)
+    if (!allow_threads) return 1u;
+    if (min_units_per_thread > 0 && work_units < 2 * min_units_per_thread) return 1u;
+    if (keel::in_parallel_region()) return 1u;
+
+    u32 avail = get_num_threads();
+    if (avail <= 1u) return 1u;
+    if (max_cap > 0u && max_cap < avail) avail = max_cap;
+    if (min_units_per_thread > 0) {
+        const usize by_work = work_units / min_units_per_thread;
+        if (by_work < as<usize>(avail)) {
+            avail = as<u32>(by_work);
+        }
+    }
+    return (avail > 1u) ? avail : 1u;
+#else
+    (void)work_units;
+    (void)min_units_per_thread;
+    (void)allow_threads;
+    (void)max_cap;
+    return 1u;
+#endif
+}
+
+Allocator* plan_cache_allocator() noexcept { return &g_cache_allocator; }
+
+void populate_linear_twiddles_f64(f64* wr, f64* wi, usize len, f64 step_angle) noexcept {
+    populate_linear_twiddles_impl<f64>(wr, wi, len, step_angle);
+}
+
+void populate_linear_twiddles_f32(f32* wr, f32* wi, usize len, f64 step_angle) noexcept {
+    populate_linear_twiddles_impl<f32>(wr, wi, len, step_angle);
+}
+
+Result<PlanHolder<f64>> acquire_plan_1d_f64(usize n) { return acquire_plan_impl<f64>(n); }
+Result<PlanHolder<f32>> acquire_plan_1d_f32(usize n) { return acquire_plan_impl<f32>(n); }
+
+} // namespace detail
 
 } // namespace keel::fft

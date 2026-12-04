@@ -1171,6 +1171,56 @@ void transpose_complex_portable(const Elem* src, usize src_ld,
     }
 }
 
+template <typename Elem>
+void transpose_square_inplace_portable(Elem* data, usize n) noexcept {
+    if (n <= 1) return;
+    constexpr usize kBlk = 8;
+    Elem tile_a[kBlk][kBlk];
+    Elem tile_b[kBlk][kBlk];
+    const usize body = n & ~(kBlk - 1);
+
+    for (usize r0 = 0; r0 < body; r0 += kBlk) {
+        // Diagonal tile
+        for (usize r = 0; r < kBlk; ++r) {
+            for (usize c = r + 1; c < kBlk; ++c) {
+                const usize idx1 = (r0 + r) * n + (r0 + c);
+                const usize idx2 = (r0 + c) * n + (r0 + r);
+                const Elem tmp = data[idx1];
+                data[idx1] = data[idx2];
+                data[idx2] = tmp;
+            }
+        }
+        // Off-diagonal tile pairs
+        for (usize c0 = r0 + kBlk; c0 < body; c0 += kBlk) {
+            for (usize r = 0; r < kBlk; ++r) {
+                const Elem* ra = data + (r0 + r) * n + c0;
+                const Elem* rb = data + (c0 + r) * n + r0;
+                for (usize c = 0; c < kBlk; ++c) {
+                    tile_a[c][r] = ra[c];
+                    tile_b[c][r] = rb[c];
+                }
+            }
+            for (usize r = 0; r < kBlk; ++r) {
+                Elem* ra = data + (r0 + r) * n + c0;
+                Elem* rb = data + (c0 + r) * n + r0;
+                for (usize c = 0; c < kBlk; ++c) {
+                    ra[c] = tile_b[r][c];
+                    rb[c] = tile_a[r][c];
+                }
+            }
+        }
+    }
+    for (usize r = body; r < n; ++r) {
+        for (usize c = 0; c < r; ++c) {
+            const usize idx1 = r * n + c;
+            const usize idx2 = c * n + r;
+            const Elem tmp = data[idx1];
+            data[idx1] = data[idx2];
+            data[idx2] = tmp;
+        }
+    }
+}
+
 template <typename T, bool Inverse>
 void six_step_twiddle_mul_store_dir(const Complex<T>* src, Complex<T>* dst, usize n1,
                                     const T* anchor_re, const T* anchor_im,

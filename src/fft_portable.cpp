@@ -254,6 +254,34 @@ void transpose_complex(const c32* src, usize src_ld,
     portable::transpose_complex_portable(src, src_ld, dst, dst_ld, rows, cols);
 }
 
+void transpose_real(const f64* src, usize src_ld,
+                    f64* dst, usize dst_ld,
+                    usize rows, usize cols) noexcept {
+    portable::transpose_complex_portable(src, src_ld, dst, dst_ld, rows, cols);
+}
+
+void transpose_real(const f32* src, usize src_ld,
+                    f32* dst, usize dst_ld,
+                    usize rows, usize cols) noexcept {
+    portable::transpose_complex_portable(src, src_ld, dst, dst_ld, rows, cols);
+}
+
+void transpose_square_inplace(f64* data, usize n) noexcept {
+    portable::transpose_square_inplace_portable(data, n);
+}
+
+void transpose_square_inplace(f32* data, usize n) noexcept {
+    portable::transpose_square_inplace_portable(data, n);
+}
+
+void transpose_square_inplace(c64* data, usize n) noexcept {
+    portable::transpose_square_inplace_portable(data, n);
+}
+
+void transpose_square_inplace(c32* data, usize n) noexcept {
+    portable::transpose_square_inplace_portable(data, n);
+}
+
 void six_step_twiddle_mul_store(const c64* src, c64* dst, usize n1,
                                 const f64* anchor_re, const f64* anchor_im,
                                 const f64* fine_re, const f64* fine_im,

@@ -345,7 +345,9 @@ void test_bluestein_arbitrary_lengths_and_padding() {
     // Zero-padding and truncation in fft_1d / ifft_1d (both pow2 and non-pow2 target sizes)
     Array<c64> short_in(11);
     for (usize i = 0; i < 11; ++i) {
-        short_in[i] = c64(rng.next_f64(), rng.next_f64());
+        const f64 re = rng.next_f64();
+        const f64 im = rng.next_f64();
+        short_in[i] = c64(re, im);
     }
     for (usize dst_n : {usize{5}, usize{16}, usize{23}}) {
         Array<c64> padded(dst_n, c64(0.0, 0.0));
@@ -529,7 +531,9 @@ void test_plans_arena_and_zero_exec_allocations() {
 
     Array<c32> c256(256), c256_orig(256);
     for (usize i = 0; i < 256; ++i) {
-        c256[i] = c32(rng.next_f32(), rng.next_f32());
+        const f32 re = rng.next_f32();
+        const f32 im = rng.next_f32();
+        c256[i] = c32(re, im);
         c256_orig[i] = c256[i];
     }
 
@@ -958,9 +962,7 @@ void test_2d_transforms_shifts_and_aliasing() {
         for (usize n : {usize{12}, usize{15}}) {
             const usize batch = 4;
             const usize half_bins = rfft_spectrum_len(n);
-            const usize raw_bytes = batch * half_bins * sizeof(c64);
             alignas(64) u8 raw_buf[4 * 9 * sizeof(c64)]{};
-            TEST_CHECK(raw_bytes <= sizeof(raw_buf));
 
             Array<f64> sep_real(batch * n);
             auto* aliased_real = reinterpret_cast<f64*>(raw_buf);
@@ -1278,6 +1280,530 @@ void test_radix7_six_step_and_multithreading() {
     }
 }
 
+Array<f64> naive_dct_ortho(ArrayRef<f64> x, DctKind kind) {
+    const usize n = x.size();
+    Array<f64> y(n, 0.0);
+    if (n == 0) return y;
+    if (n == 1) {
+        y[0] = x[0];
+        return y;
+    }
+    if (kind == DctKind::Type1) {
+        const f64 scale = keel::sqrt(2.0 / as<f64>(n - 1));
+        for (usize k = 0; k < n; ++k) {
+            f64 sum = x[0] * keel::kInvSqrt2;
+            for (usize j = 1; j + 1 < n; ++j) {
+                sum += x[j] * keel::cos(keel::kPi * as<f64>(j * k) / as<f64>(n - 1));
+            }
+            const f64 sign = ((k & 1) == 0) ? 1.0 : -1.0;
+            sum += sign * x[n - 1] * keel::kInvSqrt2;
+            const f64 bk = (k == 0 || k + 1 == n) ? keel::kInvSqrt2 : 1.0;
+            y[k] = bk * scale * sum;
+        }
+    } else if (kind == DctKind::Type2) {
+        const f64 s0 = 1.0 / keel::sqrt(as<f64>(n));
+        const f64 s = keel::sqrt(2.0 / as<f64>(n));
+        for (usize k = 0; k < n; ++k) {
+            f64 sum = 0.0;
+            for (usize j = 0; j < n; ++j) {
+                sum += x[j] * keel::cos(keel::kPi * as<f64>((2 * j + 1) * k) / (2.0 * as<f64>(n)));
+            }
+            y[k] = ((k == 0) ? s0 : s) * sum;
+        }
+    } else if (kind == DctKind::Type3) {
+        const f64 s0 = 1.0 / keel::sqrt(as<f64>(n));
+        const f64 s = keel::sqrt(2.0 / as<f64>(n));
+        for (usize k = 0; k < n; ++k) {
+            f64 sum = s0 * x[0];
+            for (usize j = 1; j < n; ++j) {
+                sum += s * x[j] * keel::cos(keel::kPi * as<f64>((2 * k + 1) * j) / (2.0 * as<f64>(n)));
+            }
+            y[k] = sum;
+        }
+    } else {
+        const f64 s = keel::sqrt(2.0 / as<f64>(n));
+        for (usize k = 0; k < n; ++k) {
+            f64 sum = 0.0;
+            for (usize j = 0; j < n; ++j) {
+                sum += x[j] * keel::cos(keel::kPi * as<f64>((2 * j + 1) * (2 * k + 1)) / (4.0 * as<f64>(n)));
+            }
+            y[k] = s * sum;
+        }
+    }
+    return y;
+}
+
+void test_pow2_radix8_and_rfft_twist_all_sizes() {
+    Rng rng;
+    for (usize exp = 1; exp <= 18; ++exp) {
+        const usize n = usize{1} << exp;
+        auto p64_res = FftPlan1D::create(n);
+        auto p32_res = FftPlan1DF32::create(n);
+        TEST_CHECK(p64_res.is_ok() && p32_res.is_ok());
+        const FftPlan1D& p64 = *p64_res;
+        const FftPlan1DF32& p32 = *p32_res;
+
+        Array<c64> c64_in(n), c64_fwd(n), c64_rec(n);
+        Array<c32> c32_in(n), c32_fwd(n), c32_rec(n);
+        Array<f64> r64_in(n), r64_rec(n);
+        Array<f32> r32_in(n), r32_rec(n);
+        Array<c64> h64(rfft_spectrum_len(n));
+        Array<c32> h32(rfft_spectrum_len(n));
+
+        for (usize i = 0; i < n; ++i) {
+            const f64 re = rng.next_f64();
+            const f64 im = rng.next_f64();
+            c64_in[i] = c64(re, im);
+            c32_in[i] = c32(as<f32>(re), as<f32>(im));
+            r64_in[i] = re;
+            r32_in[i] = as<f32>(re);
+        }
+
+        set_num_threads(1u);
+        TEST_CHECK(p64.exec(c64_in, FftDirection::Forward, FftNormalization::Backward, c64_fwd).is_ok());
+        TEST_CHECK(p64.exec(c64_fwd, FftDirection::Inverse, FftNormalization::Backward, c64_rec).is_ok());
+        TEST_CHECK(max_abs_diff_c64(c64_rec, c64_in) < 1e-10);
+
+        TEST_CHECK(p32.exec(c32_in, FftDirection::Forward, FftNormalization::Backward, c32_fwd).is_ok());
+        TEST_CHECK(p32.exec(c32_fwd, FftDirection::Inverse, FftNormalization::Backward, c32_rec).is_ok());
+        TEST_CHECK(max_abs_diff_c32(c32_rec, c32_in) < 5e-4f);
+
+        // Cross-check f32 C2C forward against f64
+        f32 max_c_err = 0.0f;
+        for (usize i = 0; i < n; ++i) {
+            const c32 ref(as<f32>(c64_fwd[i].re), as<f32>(c64_fwd[i].im));
+            const f32 d = abs(c32_fwd[i] - ref);
+            if (d > max_c_err) max_c_err = d;
+        }
+        TEST_CHECK(max_c_err < 3.0e-6f * keel::sqrt(as<f32>(n)));
+
+        // Single-threaded RFFT + IRFFT round-trip & f32 vs f64 half-spectrum check
+        TEST_CHECK(p64.exec_rfft(r64_in, h64).is_ok());
+        TEST_CHECK(p64.exec_irfft(h64, r64_rec).is_ok());
+        TEST_CHECK(max_abs_diff_f64(r64_rec, r64_in) < 1e-10);
+
+        TEST_CHECK(p32.exec_rfft(r32_in, h32).is_ok());
+        TEST_CHECK(p32.exec_irfft(h32, r32_rec).is_ok());
+        TEST_CHECK(max_abs_diff_f32(r32_rec, r32_in) < 5e-4f);
+
+        f32 max_r_err = 0.0f;
+        for (usize k = 0; k < h32.size(); ++k) {
+            const c32 ref(as<f32>(h64[k].re), as<f32>(h64[k].im));
+            const f32 d = abs(h32[k] - ref);
+            if (d > max_r_err) max_r_err = d;
+        }
+        TEST_CHECK(max_r_err < 3.0e-6f * keel::sqrt(as<f32>(n)));
+    }
+    set_num_threads(0u);
+}
+
+void test_3d_fft_plans_and_high_level() {
+    Rng rng;
+
+    // 1. Edge cases and validation
+    TEST_CHECK(FftPlan3D::create(0, 4, 4).is_err());
+    TEST_CHECK(FftPlan3D::create(4, 0, 4).is_err());
+    TEST_CHECK(FftPlan3D::create(4, 4, 0).is_err());
+    TEST_CHECK(FftPlan3DF32::create(0, 2, 2).is_err());
+
+    FftPlan3D empty_plan;
+    TEST_CHECK(empty_plan.empty() && empty_plan.size() == 0 && empty_plan.scratch_bytes() == 0);
+
+    TEST_CHECK(fft_3d(VolRef<c64>{}, FftDirection::Forward, FftNormalization::Backward, MutVolRef<c64>{}).is_ok());
+    TEST_CHECK(fft_3d(RowVolRef<c64>{}, FftDirection::Forward, FftNormalization::Backward, MutRowVolRef<c64>{}).is_ok());
+    TEST_CHECK(rfft_3d(VolRef<f64>{}, FftNormalization::Backward, MutVolRef<c64>{}).is_ok());
+    TEST_CHECK(irfft_3d(RowVolRef<c64>{}, FftNormalization::Backward, MutRowVolRef<f64>{}).is_ok());
+
+    struct Shape3D {
+        usize d0;
+        usize d1;
+        usize d2;
+    };
+    const Shape3D shapes[] = {
+        {1, 1, 1}, {1, 4, 7}, {5, 1, 8}, {6, 9, 1},
+        {2, 2, 2}, {4, 6, 8}, {5, 7, 9}, {16, 16, 16}, {12, 20, 28}
+    };
+
+    for (const Shape3D sh : shapes) {
+        const usize total = sh.d0 * sh.d1 * sh.d2;
+        auto p64_res = FftPlan3D::create(sh.d0, sh.d1, sh.d2);
+        auto p32_res = FftPlan3DF32::create(sh.d0, sh.d1, sh.d2);
+        TEST_CHECK(p64_res.is_ok() && p32_res.is_ok());
+        const FftPlan3D& p64 = *p64_res;
+        const FftPlan3DF32& p32 = *p32_res;
+        TEST_CHECK(p64.d0() == sh.d0 && p64.d1() == sh.d1 && p64.d2() == sh.d2 && p64.size() == total);
+
+        auto p64_clone = p64.clone();
+        TEST_CHECK(p64_clone.is_ok() && p64_clone->size() == total);
+
+        Array<c64> cin64(total);
+        Array<f64> rin64(total);
+        Array<c32> cin32(total);
+        Array<f32> rin32(total);
+        for (usize i = 0; i < total; ++i) {
+            const f64 re = rng.next_f64();
+            const f64 im = rng.next_f64();
+            cin64[i] = c64(re, im);
+            rin64[i] = re;
+            cin32[i] = c32(as<f32>(re), as<f32>(im));
+            rin32[i] = as<f32>(re);
+        }
+
+        const usize dims[3] = {sh.d0, sh.d1, sh.d2};
+        for (FftStorageOrder ord : {FftStorageOrder::ColMajor, FftStorageOrder::RowMajor}) {
+            const FftBatchLayout ax0 = *(ord == FftStorageOrder::ColMajor
+                                             ? FftBatchLayout::from_col_major(dims, 0)
+                                             : FftBatchLayout::from_row_major(dims, 0));
+            const FftBatchLayout ax1 = *(ord == FftStorageOrder::ColMajor
+                                             ? FftBatchLayout::from_col_major(dims, 1)
+                                             : FftBatchLayout::from_row_major(dims, 1));
+            const FftBatchLayout ax2 = *(ord == FftStorageOrder::ColMajor
+                                             ? FftBatchLayout::from_col_major(dims, 2)
+                                             : FftBatchLayout::from_row_major(dims, 2));
+
+            Array<c64> b1(total), b2(total), ref3d(total);
+            TEST_CHECK(fft_batch(cin64, ax0, FftDirection::Forward, b1).is_ok());
+            TEST_CHECK(fft_batch(b1, ax1, FftDirection::Forward, b2).is_ok());
+            TEST_CHECK(fft_batch(b2, ax2, FftDirection::Forward, ref3d).is_ok());
+
+            Array<c64> out64_hl(total), out64_pl(total), rec64(total), inp64 = cin64.clone();
+            Array<c32> out32_pl(total), rec32(total);
+            const usize hcnt = rfft_3d_complex_count(sh.d0, sh.d1, sh.d2, ord);
+            Array<c64> h64_hl(hcnt), h64_pl(hcnt);
+            Array<f64> rrec64_hl(total), rrec64_pl(total);
+            Array<c32> h32_pl(hcnt);
+            Array<f32> rrec32_pl(total);
+
+            Arena rt_scratch(p64.scratch_bytes() + 1024);
+            {
+                ArenaTemp warm = rt_scratch.begin_temp();
+                (void)warm.alloc_slice<u8>(p64.scratch_bytes(), 64);
+            }
+
+            if (ord == FftStorageOrder::ColMajor) {
+                const usize hd0 = sh.d0 / 2 + 1;
+                TEST_CHECK(fft_3d(VolRef<c64>(cin64, sh.d0, sh.d1, sh.d2),
+                                  MutVolRef<c64>(out64_hl, sh.d0, sh.d1, sh.d2)).is_ok());
+                TEST_CHECK(ifft_3d(VolRef<c64>(out64_hl, sh.d0, sh.d1, sh.d2),
+                                   MutVolRef<c64>(rec64, sh.d0, sh.d1, sh.d2)).is_ok());
+                TEST_CHECK(rfft_3d(VolRef<f64>(rin64, sh.d0, sh.d1, sh.d2),
+                                   MutVolRef<c64>(h64_hl, hd0, sh.d1, sh.d2)).is_ok());
+                TEST_CHECK(irfft_3d(VolRef<c64>(h64_hl, hd0, sh.d1, sh.d2),
+                                    MutVolRef<f64>(rrec64_hl, sh.d0, sh.d1, sh.d2)).is_ok());
+
+                Allocator* prev_default = default_allocator();
+                CountingCtx count_ctx{.upstream = prev_default, .alloc_calls = 0};
+                Allocator counting{.alloc = &counting_alloc, .realloc = &counting_realloc, .free = &counting_free, .ctx = &count_ctx};
+                set_default_allocator(&counting);
+
+                TEST_CHECK(p64.exec(VolRef<c64>(cin64, sh.d0, sh.d1, sh.d2),
+                                    MutVolRef<c64>(out64_pl, sh.d0, sh.d1, sh.d2), rt_scratch).is_ok());
+                TEST_CHECK(p64.exec_inplace(MutVolRef<c64>(inp64, sh.d0, sh.d1, sh.d2),
+                                            FftDirection::Forward, FftNormalization::Backward, rt_scratch).is_ok());
+                TEST_CHECK(p64.exec_inplace(MutVolRef<c64>(inp64, sh.d0, sh.d1, sh.d2),
+                                            FftDirection::Inverse, FftNormalization::Backward, rt_scratch).is_ok());
+                TEST_CHECK(p64.exec_rfft(VolRef<f64>(rin64, sh.d0, sh.d1, sh.d2),
+                                         MutVolRef<c64>(h64_pl, hd0, sh.d1, sh.d2), rt_scratch).is_ok());
+                TEST_CHECK(p64.exec_irfft(VolRef<c64>(h64_pl, hd0, sh.d1, sh.d2),
+                                          MutVolRef<f64>(rrec64_pl, sh.d0, sh.d1, sh.d2), rt_scratch).is_ok());
+
+                set_default_allocator(prev_default);
+                TEST_CHECK(count_ctx.alloc_calls == 0);
+                TEST_CHECK(rt_scratch.overflow_used() == 0);
+
+                TEST_CHECK(p32.exec(VolRef<c32>(cin32, sh.d0, sh.d1, sh.d2),
+                                    MutVolRef<c32>(out32_pl, sh.d0, sh.d1, sh.d2)).is_ok());
+                TEST_CHECK(p32.exec(VolRef<c32>(out32_pl, sh.d0, sh.d1, sh.d2), FftDirection::Inverse,
+                                    MutVolRef<c32>(rec32, sh.d0, sh.d1, sh.d2)).is_ok());
+                TEST_CHECK(p32.exec_rfft(VolRef<f32>(rin32, sh.d0, sh.d1, sh.d2),
+                                         MutVolRef<c32>(h32_pl, hd0, sh.d1, sh.d2)).is_ok());
+                TEST_CHECK(p32.exec_irfft(VolRef<c32>(h32_pl, hd0, sh.d1, sh.d2),
+                                          MutVolRef<f32>(rrec32_pl, sh.d0, sh.d1, sh.d2)).is_ok());
+            } else {
+                const usize hd2 = sh.d2 / 2 + 1;
+                TEST_CHECK(fft_3d(RowVolRef<c64>(cin64, sh.d0, sh.d1, sh.d2),
+                                  MutRowVolRef<c64>(out64_hl, sh.d0, sh.d1, sh.d2)).is_ok());
+                TEST_CHECK(ifft_3d(RowVolRef<c64>(out64_hl, sh.d0, sh.d1, sh.d2),
+                                   MutRowVolRef<c64>(rec64, sh.d0, sh.d1, sh.d2)).is_ok());
+                TEST_CHECK(rfft_3d(RowVolRef<f64>(rin64, sh.d0, sh.d1, sh.d2),
+                                   MutRowVolRef<c64>(h64_hl, sh.d0, sh.d1, hd2)).is_ok());
+                TEST_CHECK(irfft_3d(RowVolRef<c64>(h64_hl, sh.d0, sh.d1, hd2),
+                                    MutRowVolRef<f64>(rrec64_hl, sh.d0, sh.d1, sh.d2)).is_ok());
+
+                Allocator* prev_default = default_allocator();
+                CountingCtx count_ctx{.upstream = prev_default, .alloc_calls = 0};
+                Allocator counting{.alloc = &counting_alloc, .realloc = &counting_realloc, .free = &counting_free, .ctx = &count_ctx};
+                set_default_allocator(&counting);
+
+                TEST_CHECK(p64.exec(RowVolRef<c64>(cin64, sh.d0, sh.d1, sh.d2),
+                                    MutRowVolRef<c64>(out64_pl, sh.d0, sh.d1, sh.d2), rt_scratch).is_ok());
+                TEST_CHECK(p64.exec_inplace(MutRowVolRef<c64>(inp64, sh.d0, sh.d1, sh.d2),
+                                            FftDirection::Forward, FftNormalization::Backward, rt_scratch).is_ok());
+                TEST_CHECK(p64.exec_inplace(MutRowVolRef<c64>(inp64, sh.d0, sh.d1, sh.d2),
+                                            FftDirection::Inverse, FftNormalization::Backward, rt_scratch).is_ok());
+                TEST_CHECK(p64.exec_rfft(RowVolRef<f64>(rin64, sh.d0, sh.d1, sh.d2),
+                                         MutRowVolRef<c64>(h64_pl, sh.d0, sh.d1, hd2), rt_scratch).is_ok());
+                TEST_CHECK(p64.exec_irfft(RowVolRef<c64>(h64_pl, sh.d0, sh.d1, hd2),
+                                          MutRowVolRef<f64>(rrec64_pl, sh.d0, sh.d1, sh.d2), rt_scratch).is_ok());
+
+                set_default_allocator(prev_default);
+                TEST_CHECK(count_ctx.alloc_calls == 0);
+                TEST_CHECK(rt_scratch.overflow_used() == 0);
+
+                TEST_CHECK(p32.exec(RowVolRef<c32>(cin32, sh.d0, sh.d1, sh.d2),
+                                    MutRowVolRef<c32>(out32_pl, sh.d0, sh.d1, sh.d2)).is_ok());
+                TEST_CHECK(p32.exec(RowVolRef<c32>(out32_pl, sh.d0, sh.d1, sh.d2), FftDirection::Inverse,
+                                    MutRowVolRef<c32>(rec32, sh.d0, sh.d1, sh.d2)).is_ok());
+                TEST_CHECK(p32.exec_rfft(RowVolRef<f32>(rin32, sh.d0, sh.d1, sh.d2),
+                                         MutRowVolRef<c32>(h32_pl, sh.d0, sh.d1, hd2)).is_ok());
+                TEST_CHECK(p32.exec_irfft(RowVolRef<c32>(h32_pl, sh.d0, sh.d1, hd2),
+                                          MutRowVolRef<f32>(rrec32_pl, sh.d0, sh.d1, sh.d2)).is_ok());
+            }
+
+            TEST_CHECK(max_abs_diff_c64(out64_hl, ref3d) < 1e-10);
+            TEST_CHECK(max_abs_diff_c64(out64_pl, ref3d) < 1e-10);
+            TEST_CHECK(max_abs_diff_c64(rec64, cin64) < 1e-10);
+            TEST_CHECK(max_abs_diff_c64(inp64, cin64) < 1e-10);
+            TEST_CHECK(max_abs_diff_c64(h64_hl, h64_pl) < 1e-10);
+            TEST_CHECK(max_abs_diff_f64(rrec64_hl, rin64) < 1e-10);
+            TEST_CHECK(max_abs_diff_f64(rrec64_pl, rin64) < 1e-10);
+            TEST_CHECK(max_abs_diff_c32(rec32, cin32) < 5e-4f);
+            TEST_CHECK(max_abs_diff_f32(rrec32_pl, rin32) < 5e-4f);
+        }
+    }
+
+    // 2. Parallel 3D slab execution check (`48 x 64 x 64`: 1T vs MT)
+    {
+        const usize d0 = 48, d1 = 64, d2 = 64;
+        const usize total = d0 * d1 * d2;
+        Array<c64> v_in(total), v_1t(total), v_mt(total);
+        Array<f64> r_in(total), r_rec(total);
+        Array<c64> rh_1t(d0 * d1 * (d2 / 2 + 1)), rh_mt(d0 * d1 * (d2 / 2 + 1));
+        for (usize i = 0; i < total; ++i) {
+            const f64 re = rng.next_f64();
+            v_in[i] = c64(re, rng.next_f64());
+            r_in[i] = re;
+        }
+        set_num_threads(1u);
+        TEST_CHECK(fft_3d(RowVolRef<c64>(v_in, d0, d1, d2), MutRowVolRef<c64>(v_1t, d0, d1, d2)).is_ok());
+        TEST_CHECK(rfft_3d(RowVolRef<f64>(r_in, d0, d1, d2), MutRowVolRef<c64>(rh_1t, d0, d1, d2 / 2 + 1)).is_ok());
+        set_num_threads(0u);
+        TEST_CHECK(fft_3d(RowVolRef<c64>(v_in, d0, d1, d2), MutRowVolRef<c64>(v_mt, d0, d1, d2)).is_ok());
+        TEST_CHECK(rfft_3d(RowVolRef<f64>(r_in, d0, d1, d2), MutRowVolRef<c64>(rh_mt, d0, d1, d2 / 2 + 1)).is_ok());
+        TEST_CHECK(irfft_3d(RowVolRef<c64>(rh_mt, d0, d1, d2 / 2 + 1), MutRowVolRef<f64>(r_rec, d0, d1, d2)).is_ok());
+        TEST_CHECK(max_abs_diff_c64(v_mt, v_1t) < 1e-10);
+        TEST_CHECK(max_abs_diff_c64(rh_mt, rh_1t) < 1e-10);
+        TEST_CHECK(max_abs_diff_f64(r_rec, r_in) < 1e-10);
+    }
+}
+
+void test_dct_plans_and_high_level() {
+    Rng rng;
+
+    TEST_CHECK(DctPlan1D::create(0).is_err());
+    TEST_CHECK(DctPlan1DF32::create(0).is_err());
+    Array<f64> empty64;
+    TEST_CHECK(dct_1d(empty64, empty64, DctKind::Type2).is_ok());
+    TEST_CHECK(idct_1d(empty64, empty64, DctKind::Type4).is_ok());
+
+    const DctKind kinds[] = {DctKind::Type1, DctKind::Type2, DctKind::Type3, DctKind::Type4};
+    const usize sizes[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 63, 64, 65, 127, 512, 4096};
+
+    for (DctKind kind : kinds) {
+        for (usize n : sizes) {
+            auto p64_res = DctPlan1D::create(n, kind);
+            auto p32_res = DctPlan1DF32::create(n, kind);
+            TEST_CHECK(p64_res.is_ok() && p32_res.is_ok());
+            const DctPlan1D& p64 = *p64_res;
+            const DctPlan1DF32& p32 = *p32_res;
+            TEST_CHECK(p64.size() == n && p64.kind() == kind);
+
+            Array<f64> x64(n), y64(n), rec64(n), hl_y64(n), hl_rec64(n), inp64(n);
+            Array<f32> x32(n), y32(n), rec32(n);
+            f64 energy_in = 0.0;
+            for (usize i = 0; i < n; ++i) {
+                const f64 v = rng.next_f64();
+                x64[i] = v;
+                inp64[i] = v;
+                x32[i] = as<f32>(v);
+                energy_in += v * v;
+            }
+
+            Arena rt_scratch(p64.scratch_bytes() + 512);
+            {
+                ArenaTemp warm = rt_scratch.begin_temp();
+                (void)warm.alloc_slice<u8>(p64.scratch_bytes(), 64);
+            }
+
+            Allocator* prev_default = default_allocator();
+            CountingCtx count_ctx{.upstream = prev_default, .alloc_calls = 0};
+            Allocator counting{.alloc = &counting_alloc, .realloc = &counting_realloc, .free = &counting_free, .ctx = &count_ctx};
+            set_default_allocator(&counting);
+
+            TEST_CHECK(p64.exec_forward(x64, y64, rt_scratch).is_ok());
+            TEST_CHECK(p64.exec_inverse(y64, rec64, rt_scratch).is_ok());
+            // Safe in-place forward + inverse
+            TEST_CHECK(p64.exec_forward(inp64, inp64, rt_scratch).is_ok());
+            TEST_CHECK(p64.exec_inverse(inp64, inp64, rt_scratch).is_ok());
+
+            set_default_allocator(prev_default);
+            TEST_CHECK(count_ctx.alloc_calls == 0);
+            TEST_CHECK(rt_scratch.overflow_used() == 0);
+
+            if (n <= 127) {
+                Array<f64> ref = naive_dct_ortho(x64, kind);
+                TEST_CHECK(max_abs_diff_f64(y64, ref) < 1e-11);
+            }
+
+            // Orthonormal Parseval energy conservation: ||y||_2^2 == ||x||_2^2
+            f64 energy_out = 0.0;
+            for (usize i = 0; i < n; ++i) {
+                energy_out += y64[i] * y64[i];
+            }
+            TEST_CHECK(keel::abs(energy_out - energy_in) < 1e-9 * (energy_in + 1.0));
+            TEST_CHECK(max_abs_diff_f64(rec64, x64) < 1e-10);
+            TEST_CHECK(max_abs_diff_f64(inp64, x64) < 1e-10);
+
+            // High-level dct_1d / idct_1d & f32 plans
+            TEST_CHECK(dct_1d(x64, hl_y64, kind).is_ok());
+            TEST_CHECK(idct_1d(hl_y64, hl_rec64, kind).is_ok());
+            TEST_CHECK(max_abs_diff_f64(hl_y64, y64) < 1e-12);
+            TEST_CHECK(max_abs_diff_f64(hl_rec64, x64) < 1e-10);
+
+            TEST_CHECK(p32.exec_forward(x32, y32).is_ok());
+            TEST_CHECK(p32.exec_inverse(y32, rec32).is_ok());
+            TEST_CHECK(max_abs_diff_f32(rec32, x32) < 5e-4f);
+            f32 max_f32_err = 0.0f;
+            for (usize i = 0; i < n; ++i) {
+                const f32 d = keel::abs(y32[i] - as<f32>(y64[i]));
+                if (d > max_f32_err) max_f32_err = d;
+            }
+            TEST_CHECK(max_f32_err < 5.0e-5f * keel::sqrt(as<f32>(n)));
+        }
+    }
+}
+
+void test_transpose_2d_and_inplace() {
+    Rng rng;
+
+    // 0-size and mismatch checks
+    TEST_CHECK(transpose_2d(MatRef<f64>{}, MutMatRef<f64>{}).is_ok());
+    TEST_CHECK(transpose_2d(RowMatRef<f32>{}, MutRowMatRef<f32>{}).is_ok());
+    Array<f64> empty_arr;
+    TEST_CHECK(transpose_2d_inplace(empty_arr, 0, 0, true).is_ok());
+    TEST_CHECK(transpose_2d_inplace_scratch_bytes(0, 0) == 0);
+    TEST_CHECK(transpose_2d_inplace_scratch_bytes(64, 64) == 0);
+    TEST_CHECK(transpose_2d_inplace_scratch_bytes(1, 512) == 0);
+
+    struct DimPair {
+        usize r;
+        usize c;
+    };
+    const DimPair pairs[] = {
+        {1, 1}, {1, 7}, {7, 1}, {2, 2}, {2, 7}, {7, 2},
+        {7, 7}, {7, 13}, {16, 24}, {64, 64}, {67, 131}, {512, 512}
+    };
+
+    for (const DimPair dp : pairs) {
+        const usize r = dp.r;
+        const usize c = dp.c;
+        const usize tot = r * c;
+
+        Array<f64> f64_in(tot), f64_out(tot);
+        Array<f32> f32_in(tot), f32_out(tot);
+        Array<c64> c64_in(tot), c64_out(tot);
+        Array<c32> c32_in(tot), c32_out(tot);
+        for (usize i = 0; i < tot; ++i) {
+            const f64 a = as<f64>(i + 1) + 0.125 * rng.next_f64();
+            const f64 b = -as<f64>(i) + 0.25 * rng.next_f64();
+            f64_in[i] = a;
+            f32_in[i] = as<f32>(a);
+            c64_in[i] = c64(a, b);
+            c32_in[i] = c32(as<f32>(a), as<f32>(b));
+        }
+
+        // Column-Major out-of-place + rectangular in-place
+        {
+            MatRef<f64> s64(f64_in, r, c);
+            MutMatRef<f64> d64(f64_out, c, r);
+            TEST_CHECK(transpose_2d(s64, d64).is_ok());
+            TEST_CHECK(transpose_2d(MatRef<f32>(f32_in, r, c), MutMatRef<f32>(f32_out, c, r)).is_ok());
+            TEST_CHECK(transpose_2d(MatRef<c64>(c64_in, r, c), MutMatRef<c64>(c64_out, c, r)).is_ok());
+            TEST_CHECK(transpose_2d(MatRef<c32>(c32_in, r, c), MutMatRef<c32>(c32_out, c, r)).is_ok());
+
+            for (usize ir = 0; ir < r; ++ir) {
+                for (usize ic = 0; ic < c; ++ic) {
+                    TEST_CHECK(d64(ic, ir) == s64(ir, ic));
+                }
+            }
+
+            const usize sb = transpose_2d_inplace_scratch_bytes(r, c);
+            Arena rt_scratch((sb > 0) ? (sb + 256) : 256);
+            if (sb > 0) {
+                ArenaTemp warm = rt_scratch.begin_temp();
+                (void)warm.alloc_slice<u8>(sb, 64);
+            }
+
+            Array<f64> ip64 = f64_in.clone();
+            Array<f32> ip32 = f32_in.clone();
+            Array<c64> ipc64 = c64_in.clone();
+            Array<c32> ipc32 = c32_in.clone();
+
+            Allocator* prev_default = default_allocator();
+            CountingCtx count_ctx{.upstream = prev_default, .alloc_calls = 0};
+            Allocator counting{.alloc = &counting_alloc, .realloc = &counting_realloc, .free = &counting_free, .ctx = &count_ctx};
+            set_default_allocator(&counting);
+
+            TEST_CHECK(transpose_2d_inplace(ip64, r, c, true, rt_scratch).is_ok());
+            TEST_CHECK(transpose_2d_inplace(ip32, r, c, true, rt_scratch).is_ok());
+            TEST_CHECK(transpose_2d_inplace(ipc64, r, c, true, rt_scratch).is_ok());
+            TEST_CHECK(transpose_2d_inplace(ipc32, r, c, true, rt_scratch).is_ok());
+
+            set_default_allocator(prev_default);
+            TEST_CHECK(count_ctx.alloc_calls == 0);
+            TEST_CHECK(rt_scratch.overflow_used() == 0);
+
+            TEST_CHECK(max_abs_diff_f64(ip64, f64_out) == 0.0);
+            TEST_CHECK(max_abs_diff_f32(ip32, f32_out) == 0.0f);
+            TEST_CHECK(max_abs_diff_c64(ipc64, c64_out) == 0.0);
+            TEST_CHECK(max_abs_diff_c32(ipc32, c32_out) == 0.0f);
+
+            // Transpose back `(A^T)^T == A` via convenience Allocator* overload
+            TEST_CHECK(transpose_2d_inplace(ipc64, c, r, true).is_ok());
+            TEST_CHECK(max_abs_diff_c64(ipc64, c64_in) == 0.0);
+        }
+
+        // Row-Major out-of-place + rectangular in-place
+        {
+            RowMatRef<c64> s64(c64_in, r, c);
+            MutRowMatRef<c64> d64(c64_out, c, r);
+            TEST_CHECK(transpose_2d(RowMatRef<f64>(f64_in, r, c), MutRowMatRef<f64>(f64_out, c, r)).is_ok());
+            TEST_CHECK(transpose_2d(RowMatRef<f32>(f32_in, r, c), MutRowMatRef<f32>(f32_out, c, r)).is_ok());
+            TEST_CHECK(transpose_2d(s64, d64).is_ok());
+            TEST_CHECK(transpose_2d(RowMatRef<c32>(c32_in, r, c), MutRowMatRef<c32>(c32_out, c, r)).is_ok());
+
+            for (usize ir = 0; ir < r; ++ir) {
+                for (usize ic = 0; ic < c; ++ic) {
+                    TEST_CHECK(d64(ic, ir) == s64(ir, ic));
+                }
+            }
+
+            Array<f64> ip64 = f64_in.clone();
+            Array<f32> ip32 = f32_in.clone();
+            Array<c64> ipc64 = c64_in.clone();
+            Array<c32> ipc32 = c32_in.clone();
+            TEST_CHECK(transpose_2d_inplace(ip64, r, c, false).is_ok());
+            TEST_CHECK(transpose_2d_inplace(ip32, r, c, false).is_ok());
+            TEST_CHECK(transpose_2d_inplace(ipc64, r, c, false).is_ok());
+            TEST_CHECK(transpose_2d_inplace(ipc32, r, c, false).is_ok());
+            TEST_CHECK(max_abs_diff_f64(ip64, f64_out) == 0.0);
+            TEST_CHECK(max_abs_diff_f32(ip32, f32_out) == 0.0f);
+            TEST_CHECK(max_abs_diff_c64(ipc64, c64_out) == 0.0);
+            TEST_CHECK(max_abs_diff_c32(ipc32, c32_out) == 0.0f);
+        }
+    }
+}
+
 template <typename T>
 bool write_bin(keel::StringRef dir, keel::StringRef name, ArrayRef<T> arr) {
     keel::String path = keel::format("{}/{}", dir, name);
@@ -1338,7 +1864,11 @@ i32 dump_reference(keel::StringRef dir) {
     // 2. Zero-padding and truncation (input len 11 -> target 5, 16, 23)
     {
         Array<c64> pad_in(11);
-        for (usize i = 0; i < 11; ++i) pad_in[i] = c64(rng.next_f64(), rng.next_f64());
+        for (usize i = 0; i < 11; ++i) {
+            const f64 re = rng.next_f64();
+            const f64 im = rng.next_f64();
+            pad_in[i] = c64(re, im);
+        }
         if (!write_bin(dir, "pad_in.bin", ArrayRef<c64>(pad_in))) return 2;
         for (usize dst_n : {usize{5}, usize{16}, usize{23}}) {
             Array<c64> out(dst_n);
@@ -1426,6 +1956,10 @@ int main(int argc, char** argv) {
     test_rt_arena_scratch_and_lru_cache();
     test_stockham_planned_pow2_batches_and_padding();
     test_radix7_six_step_and_multithreading();
+    test_pow2_radix8_and_rfft_twist_all_sizes();
+    test_3d_fft_plans_and_high_level();
+    test_dct_plans_and_high_level();
+    test_transpose_2d_and_inplace();
 
     if (g_tests_failed != 0) {
         keel::eprintln("{} test check(s) FAILED ({} passed)", g_tests_failed, g_tests_passed);

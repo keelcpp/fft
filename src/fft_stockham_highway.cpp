@@ -986,6 +986,160 @@ bool try_stage_l4_fastpath(const T* src_re, const T* src_im,
     return true;
 }
 
+// Fast-path for `l == 8`: hoists all `(radix - 1)` twiddle vectors into YMM registers ONCE outside the `j` loop!
+template <typename T, bool Inverse, bool DstIsAoS, bool UnitScale>
+bool try_stage_l8_fastpath(const T* src_re, const T* src_im,
+                           void* dst_ptr, T* dst_im_opt,
+                           const StockhamStage& st,
+                           const T* wr, const T* wi, T scale) noexcept {
+#if HWY_CAP_GE256
+    if (st.l != 8 || (st.radix != 4 && st.radix != 8)) {
+        return false;
+    }
+    const usize m = st.m;
+    const usize step_in = m * 8;
+    auto* dst_aos = static_cast<Complex<T>*>(dst_ptr);
+    auto* dst_re = static_cast<T*>(dst_ptr);
+
+    if constexpr (IsSame<T, f32>) {
+        const hn::FixedTag<f32, 8> d8;
+        const auto v_scale = hn::Set(d8, scale);
+        auto store8 = [&](usize idx, hn::Vec<decltype(d8)> ur, hn::Vec<decltype(d8)> ui) noexcept {
+            if constexpr (DstIsAoS) {
+                if constexpr (!UnitScale) {
+                    ur = hn::Mul(ur, v_scale);
+                    ui = hn::Mul(ui, v_scale);
+                }
+                hn::StoreInterleaved2(ur, ui, d8, reinterpret_cast<f32*>(dst_aos + idx));
+            } else {
+                hn::StoreU(ur, d8, dst_re + idx);
+                hn::StoreU(ui, d8, dst_im_opt + idx);
+            }
+        };
+
+        if (st.radix == 4) {
+            const auto w1r = hn::LoadU(d8, wr),      w1i = hn::LoadU(d8, wi);
+            const auto w2r = hn::LoadU(d8, wr + 8),  w2i = hn::LoadU(d8, wi + 8);
+            const auto w3r = hn::LoadU(d8, wr + 16), w3i = hn::LoadU(d8, wi + 16);
+            for (usize j = 0; j < m; ++j) {
+                const usize in0 = j * 8;
+                const usize out0 = j * 32;
+                const auto t0r = hn::LoadU(d8, src_re + in0);
+                const auto t0i = hn::LoadU(d8, src_im + in0);
+                hn::Vec<decltype(d8)> t1r, t1i, t2r, t2i, t3r, t3i;
+                tw_mul_v<decltype(d8), Inverse>(d8, hn::LoadU(d8, src_re + in0 + step_in), hn::LoadU(d8, src_im + in0 + step_in), w1r, w1i, t1r, t1i);
+                tw_mul_v<decltype(d8), Inverse>(d8, hn::LoadU(d8, src_re + in0 + 2 * step_in), hn::LoadU(d8, src_im + in0 + 2 * step_in), w2r, w2i, t2r, t2i);
+                tw_mul_v<decltype(d8), Inverse>(d8, hn::LoadU(d8, src_re + in0 + 3 * step_in), hn::LoadU(d8, src_im + in0 + 3 * step_in), w3r, w3i, t3r, t3i);
+                hn::Vec<decltype(d8)> u0r, u0i, u1r, u1i, u2r, u2i, u3r, u3i;
+                bfly4_v<Inverse>(t0r, t0i, t1r, t1i, t2r, t2i, t3r, t3i, u0r, u0i, u1r, u1i, u2r, u2i, u3r, u3i);
+                store8(out0, u0r, u0i);
+                store8(out0 + 8, u1r, u1i);
+                store8(out0 + 16, u2r, u2i);
+                store8(out0 + 24, u3r, u3i);
+            }
+            return true;
+        }
+
+        const auto w1r = hn::LoadU(d8, wr),      w1i = hn::LoadU(d8, wi);
+        const auto w2r = hn::LoadU(d8, wr + 8),  w2i = hn::LoadU(d8, wi + 8);
+        const auto w3r = hn::LoadU(d8, wr + 16), w3i = hn::LoadU(d8, wi + 16);
+        const auto w4r = hn::LoadU(d8, wr + 24), w4i = hn::LoadU(d8, wi + 24);
+        const auto w5r = hn::LoadU(d8, wr + 32), w5i = hn::LoadU(d8, wi + 32);
+        const auto w6r = hn::LoadU(d8, wr + 40), w6i = hn::LoadU(d8, wi + 40);
+        const auto w7r = hn::LoadU(d8, wr + 48), w7i = hn::LoadU(d8, wi + 48);
+        for (usize j = 0; j < m; ++j) {
+            const usize in0 = j * 8;
+            const usize out0 = j * 64;
+            const auto t0r = hn::LoadU(d8, src_re + in0);
+            const auto t0i = hn::LoadU(d8, src_im + in0);
+            hn::Vec<decltype(d8)> t1r, t1i, t2r, t2i, t3r, t3i, t4r, t4i, t5r, t5i, t6r, t6i, t7r, t7i;
+            tw_mul_v<decltype(d8), Inverse>(d8, hn::LoadU(d8, src_re + in0 + step_in), hn::LoadU(d8, src_im + in0 + step_in), w1r, w1i, t1r, t1i);
+            tw_mul_v<decltype(d8), Inverse>(d8, hn::LoadU(d8, src_re + in0 + 2 * step_in), hn::LoadU(d8, src_im + in0 + 2 * step_in), w2r, w2i, t2r, t2i);
+            tw_mul_v<decltype(d8), Inverse>(d8, hn::LoadU(d8, src_re + in0 + 3 * step_in), hn::LoadU(d8, src_im + in0 + 3 * step_in), w3r, w3i, t3r, t3i);
+            tw_mul_v<decltype(d8), Inverse>(d8, hn::LoadU(d8, src_re + in0 + 4 * step_in), hn::LoadU(d8, src_im + in0 + 4 * step_in), w4r, w4i, t4r, t4i);
+            tw_mul_v<decltype(d8), Inverse>(d8, hn::LoadU(d8, src_re + in0 + 5 * step_in), hn::LoadU(d8, src_im + in0 + 5 * step_in), w5r, w5i, t5r, t5i);
+            tw_mul_v<decltype(d8), Inverse>(d8, hn::LoadU(d8, src_re + in0 + 6 * step_in), hn::LoadU(d8, src_im + in0 + 6 * step_in), w6r, w6i, t6r, t6i);
+            tw_mul_v<decltype(d8), Inverse>(d8, hn::LoadU(d8, src_re + in0 + 7 * step_in), hn::LoadU(d8, src_im + in0 + 7 * step_in), w7r, w7i, t7r, t7i);
+            hn::Vec<decltype(d8)> u0r, u0i, u1r, u1i, u2r, u2i, u3r, u3i, u4r, u4i, u5r, u5i, u6r, u6i, u7r, u7i;
+            bfly8_v<decltype(d8), Inverse>(d8, t0r, t0i, t1r, t1i, t2r, t2i, t3r, t3i,
+                                           t4r, t4i, t5r, t5i, t6r, t6i, t7r, t7i,
+                                           u0r, u0i, u1r, u1i, u2r, u2i, u3r, u3i,
+                                           u4r, u4i, u5r, u5i, u6r, u6i, u7r, u7i);
+            store8(out0, u0r, u0i);
+            store8(out0 + 8, u1r, u1i);
+            store8(out0 + 16, u2r, u2i);
+            store8(out0 + 24, u3r, u3i);
+            store8(out0 + 32, u4r, u4i);
+            store8(out0 + 40, u5r, u5i);
+            store8(out0 + 48, u6r, u6i);
+            store8(out0 + 56, u7r, u7i);
+        }
+        return true;
+    } else {
+        if (st.radix == 4) {
+            const hn::FixedTag<f64, 4> d4;
+            const auto v_scale = hn::Set(d4, scale);
+            auto store4 = [&](usize idx, hn::Vec<decltype(d4)> ur, hn::Vec<decltype(d4)> ui) noexcept {
+                if constexpr (DstIsAoS) {
+                    if constexpr (!UnitScale) {
+                        ur = hn::Mul(ur, v_scale);
+                        ui = hn::Mul(ui, v_scale);
+                    }
+                    hn::StoreInterleaved2(ur, ui, d4, reinterpret_cast<f64*>(dst_aos + idx));
+                } else {
+                    hn::StoreU(ur, d4, dst_re + idx);
+                    hn::StoreU(ui, d4, dst_im_opt + idx);
+                }
+            };
+            const auto w1r_a = hn::LoadU(d4, wr),      w1i_a = hn::LoadU(d4, wi);
+            const auto w1r_b = hn::LoadU(d4, wr + 4),  w1i_b = hn::LoadU(d4, wi + 4);
+            const auto w2r_a = hn::LoadU(d4, wr + 8),  w2i_a = hn::LoadU(d4, wi + 8);
+            const auto w2r_b = hn::LoadU(d4, wr + 12), w2i_b = hn::LoadU(d4, wi + 12);
+            const auto w3r_a = hn::LoadU(d4, wr + 16), w3i_a = hn::LoadU(d4, wi + 16);
+            const auto w3r_b = hn::LoadU(d4, wr + 20), w3i_b = hn::LoadU(d4, wi + 20);
+            for (usize j = 0; j < m; ++j) {
+                const usize in0 = j * 8;
+                const usize out0 = j * 32;
+                {
+                    const auto t0r = hn::LoadU(d4, src_re + in0);
+                    const auto t0i = hn::LoadU(d4, src_im + in0);
+                    hn::Vec<decltype(d4)> t1r, t1i, t2r, t2i, t3r, t3i;
+                    tw_mul_v<decltype(d4), Inverse>(d4, hn::LoadU(d4, src_re + in0 + step_in), hn::LoadU(d4, src_im + in0 + step_in), w1r_a, w1i_a, t1r, t1i);
+                    tw_mul_v<decltype(d4), Inverse>(d4, hn::LoadU(d4, src_re + in0 + 2 * step_in), hn::LoadU(d4, src_im + in0 + 2 * step_in), w2r_a, w2i_a, t2r, t2i);
+                    tw_mul_v<decltype(d4), Inverse>(d4, hn::LoadU(d4, src_re + in0 + 3 * step_in), hn::LoadU(d4, src_im + in0 + 3 * step_in), w3r_a, w3i_a, t3r, t3i);
+                    hn::Vec<decltype(d4)> u0r, u0i, u1r, u1i, u2r, u2i, u3r, u3i;
+                    bfly4_v<Inverse>(t0r, t0i, t1r, t1i, t2r, t2i, t3r, t3i, u0r, u0i, u1r, u1i, u2r, u2i, u3r, u3i);
+                    store4(out0, u0r, u0i);
+                    store4(out0 + 8, u1r, u1i);
+                    store4(out0 + 16, u2r, u2i);
+                    store4(out0 + 24, u3r, u3i);
+                }
+                {
+                    const auto t0r = hn::LoadU(d4, src_re + in0 + 4);
+                    const auto t0i = hn::LoadU(d4, src_im + in0 + 4);
+                    hn::Vec<decltype(d4)> t1r, t1i, t2r, t2i, t3r, t3i;
+                    tw_mul_v<decltype(d4), Inverse>(d4, hn::LoadU(d4, src_re + in0 + step_in + 4), hn::LoadU(d4, src_im + in0 + step_in + 4), w1r_b, w1i_b, t1r, t1i);
+                    tw_mul_v<decltype(d4), Inverse>(d4, hn::LoadU(d4, src_re + in0 + 2 * step_in + 4), hn::LoadU(d4, src_im + in0 + 2 * step_in + 4), w2r_b, w2i_b, t2r, t2i);
+                    tw_mul_v<decltype(d4), Inverse>(d4, hn::LoadU(d4, src_re + in0 + 3 * step_in + 4), hn::LoadU(d4, src_im + in0 + 3 * step_in + 4), w3r_b, w3i_b, t3r, t3i);
+                    hn::Vec<decltype(d4)> u0r, u0i, u1r, u1i, u2r, u2i, u3r, u3i;
+                    bfly4_v<Inverse>(t0r, t0i, t1r, t1i, t2r, t2i, t3r, t3i, u0r, u0i, u1r, u1i, u2r, u2i, u3r, u3i);
+                    store4(out0 + 4, u0r, u0i);
+                    store4(out0 + 12, u1r, u1i);
+                    store4(out0 + 20, u2r, u2i);
+                    store4(out0 + 28, u3r, u3i);
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+#else
+    (void)src_re; (void)src_im; (void)dst_ptr; (void)dst_im_opt;
+    (void)st; (void)wr; (void)wi; (void)scale;
+    return false;
+#endif
+}
+
 template <typename T, bool Inverse, bool DstIsAoS, bool UnitScale, u8 Radix>
 void hwy_stage_radix_body(const T* src_re, const T* src_im,
                           void* dst_ptr, T* dst_im_opt,
@@ -1048,6 +1202,9 @@ void hwy_stage_general(const T* src_re, const T* src_im,
     const T* wr = tw_re_base + st.tw_off;
     const T* wi = tw_im_base + st.tw_off;
     if (l == 4 && try_stage_l4_fastpath<T, Inverse, DstIsAoS, UnitScale>(src_re, src_im, dst_ptr, dst_im_opt, st, wr, wi, scale)) {
+        return;
+    }
+    if (l == 8 && try_stage_l8_fastpath<T, Inverse, DstIsAoS, UnitScale>(src_re, src_im, dst_ptr, dst_im_opt, st, wr, wi, scale)) {
         return;
     }
 
@@ -1338,15 +1495,13 @@ void hwy_small_codelet_dir(const Complex<T>* src, Complex<T>* dst, usize n, T sc
 }
 
 // Fuses Stockham Stage 0 (`r0 = 8, l0 = 1, m0 = 8*M`) + Stage 1 (`r1 = 8, l1 = 8, m1 = M`)
-// inside a 2 KB L1 stack buffer for `64 <= N <= 4096`, eliminating an entire memory pass!
+// inside a cache-skewed L1 stack buffer for `64 <= N <= 8192` (`f32`) / `4096` (`f64`), eliminating an entire memory pass!
 template <typename T, bool Inverse, bool SrcIsAoS, bool DstIsAoS>
 bool try_hwy_stage01_radix64(const void* src_ptr, const T* src_im_opt,
                              void* dst_ptr, T* dst_im_opt,
                              const StockhamStage* stages, usize stage_count,
                              T scale) noexcept {
 #if HWY_CAP_GE256
-    // On 256-bit SIMD, `f32` holds 8 lanes so fusing `8x8` runs a single unsplit YMM `bfly8_v` per column;
-    // `f64` holds 4 lanes where `{4, ..., 8, 8}` already aligns `l = 4` without register spills or 8-way L1D pressure.
     if constexpr (!IsSame<T, f32>) {
         (void)src_ptr; (void)src_im_opt; (void)dst_ptr; (void)dst_im_opt;
         (void)stages; (void)stage_count; (void)scale;
@@ -1356,7 +1511,7 @@ bool try_hwy_stage01_radix64(const void* src_ptr, const T* src_im_opt,
         return false;
     }
     const usize m1 = stages[1].m;
-    constexpr usize kMaxM1 = IsSame<T, f64> ? usize{16} : usize{64};
+    constexpr usize kMaxM1 = 64;
     if (m1 == 0 || m1 > kMaxM1) {
         return false;
     }
@@ -1552,6 +1707,90 @@ bool try_hwy_stage01_radix64(const void* src_ptr, const T* src_im_opt,
                 run_col_stage1(buf_re, buf_im, b, j1 + b);
             }
         }
+    }
+
+    // Full-YMM 256-bit fast-path when `m1 == 2` (`N = 128`): `q * 2 + j1` spans 16 contiguous inputs!
+    if (m1 == 2 && j1 == 0) {
+        if constexpr (IsSame<T, f32>) {
+            const hn::FixedTag<f32, 8> d8;
+            alignas(64) f32 tmp_r[64];
+            alignas(64) f32 tmp_i[64];
+            auto ld8 = [&](usize idx, hn::Vec<decltype(d8)>& xr, hn::Vec<decltype(d8)>& xi) noexcept {
+                if constexpr (SrcIsAoS) {
+                    hn::LoadInterleaved2(d8, reinterpret_cast<const f32*>(src_aos + idx), xr, xi);
+                } else {
+                    xr = hn::LoadU(d8, src_re + idx);
+                    xi = hn::LoadU(d8, src_im_opt + idx);
+                }
+            };
+            for (usize q = 0; q < 8; q += 4) {
+                const usize base_j = q * 2;
+                hn::Vec<decltype(d8)> x0r, x0i, x1r, x1i, x2r, x2i, x3r, x3i;
+                hn::Vec<decltype(d8)> x4r, x4i, x5r, x5i, x6r, x6i, x7r, x7i;
+                ld8(base_j, x0r, x0i);          ld8(m0 + base_j, x1r, x1i);
+                ld8(2 * m0 + base_j, x2r, x2i); ld8(3 * m0 + base_j, x3r, x3i);
+                ld8(4 * m0 + base_j, x4r, x4i); ld8(5 * m0 + base_j, x5r, x5i);
+                ld8(6 * m0 + base_j, x6r, x6i); ld8(7 * m0 + base_j, x7r, x7i);
+
+                hn::Vec<decltype(d8)> u0r, u0i, u1r, u1i, u2r, u2i, u3r, u3i;
+                hn::Vec<decltype(d8)> u4r, u4i, u5r, u5i, u6r, u6i, u7r, u7i;
+                bfly8_v<decltype(d8), Inverse>(d8, x0r, x0i, x1r, x1i, x2r, x2i, x3r, x3i,
+                                               x4r, x4i, x5r, x5i, x6r, x6i, x7r, x7i,
+                                               u0r, u0i, u1r, u1i, u2r, u2i, u3r, u3i,
+                                               u4r, u4i, u5r, u5i, u6r, u6i, u7r, u7i);
+                transpose8x8_store_f32(d8, u0r, u1r, u2r, u3r, u4r, u5r, u6r, u7r, tmp_r);
+                transpose8x8_store_f32(d8, u0i, u1i, u2i, u3i, u4i, u5i, u6i, u7i, tmp_i);
+                for (usize s = 0; s < 4; ++s) {
+                    hn::StoreU(hn::Load(d8, tmp_r + 16 * s), d8, buf_re[q + s]);
+                    hn::StoreU(hn::Load(d8, tmp_r + 16 * s + 8), d8, buf_re[q + s] + 8);
+                    hn::StoreU(hn::Load(d8, tmp_i + 16 * s), d8, buf_im[q + s]);
+                    hn::StoreU(hn::Load(d8, tmp_i + 16 * s + 8), d8, buf_im[q + s] + 8);
+                }
+            }
+        } else {
+            const hn::FixedTag<f64, 4> d4;
+            alignas(64) f64 tmp_r[32];
+            alignas(64) f64 tmp_i[32];
+            auto ld4 = [&](usize idx, hn::Vec<decltype(d4)>& xr, hn::Vec<decltype(d4)>& xi) noexcept {
+                if constexpr (SrcIsAoS) {
+                    hn::LoadInterleaved2(d4, reinterpret_cast<const f64*>(src_aos + idx), xr, xi);
+                } else {
+                    xr = hn::LoadU(d4, src_re + idx);
+                    xi = hn::LoadU(d4, src_im_opt + idx);
+                }
+            };
+            for (usize q = 0; q < 8; q += 2) {
+                const usize base_j = q * 2;
+                hn::Vec<decltype(d4)> x0r, x0i, x1r, x1i, x2r, x2i, x3r, x3i;
+                hn::Vec<decltype(d4)> x4r, x4i, x5r, x5i, x6r, x6i, x7r, x7i;
+                ld4(base_j, x0r, x0i);          ld4(m0 + base_j, x1r, x1i);
+                ld4(2 * m0 + base_j, x2r, x2i); ld4(3 * m0 + base_j, x3r, x3i);
+                ld4(4 * m0 + base_j, x4r, x4i); ld4(5 * m0 + base_j, x5r, x5i);
+                ld4(6 * m0 + base_j, x6r, x6i); ld4(7 * m0 + base_j, x7r, x7i);
+
+                hn::Vec<decltype(d4)> u0r, u0i, u1r, u1i, u2r, u2i, u3r, u3i;
+                hn::Vec<decltype(d4)> u4r, u4i, u5r, u5i, u6r, u6i, u7r, u7i;
+                bfly8_v<decltype(d4), Inverse>(d4, x0r, x0i, x1r, x1i, x2r, x2i, x3r, x3i,
+                                               x4r, x4i, x5r, x5i, x6r, x6i, x7r, x7i,
+                                               u0r, u0i, u1r, u1i, u2r, u2i, u3r, u3i,
+                                               u4r, u4i, u5r, u5i, u6r, u6i, u7r, u7i);
+                transpose4x8_store_f64(d4, u0r, u1r, u2r, u3r, u4r, u5r, u6r, u7r, tmp_r);
+                transpose4x8_store_f64(d4, u0i, u1i, u2i, u3i, u4i, u5i, u6i, u7i, tmp_i);
+                for (usize s = 0; s < 2; ++s) {
+                    hn::StoreU(hn::Load(d4, tmp_r + 16 * s + 0), d4, buf_re[q + s] + 0);
+                    hn::StoreU(hn::Load(d4, tmp_r + 16 * s + 4), d4, buf_re[q + s] + 4);
+                    hn::StoreU(hn::Load(d4, tmp_r + 16 * s + 8), d4, buf_re[q + s] + 8);
+                    hn::StoreU(hn::Load(d4, tmp_r + 16 * s + 12), d4, buf_re[q + s] + 12);
+                    hn::StoreU(hn::Load(d4, tmp_i + 16 * s + 0), d4, buf_im[q + s] + 0);
+                    hn::StoreU(hn::Load(d4, tmp_i + 16 * s + 4), d4, buf_im[q + s] + 4);
+                    hn::StoreU(hn::Load(d4, tmp_i + 16 * s + 8), d4, buf_im[q + s] + 8);
+                    hn::StoreU(hn::Load(d4, tmp_i + 16 * s + 12), d4, buf_im[q + s] + 12);
+                }
+            }
+        }
+        run_col_stage1(buf_re, buf_im, 0, 0);
+        run_col_stage1(buf_re, buf_im, 1, 1);
+        return true;
     }
 
     for (; j1 < m1; ++j1) {
