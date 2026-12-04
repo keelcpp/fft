@@ -1,5 +1,6 @@
 #pragma once
 
+#include "keel/algo.h"
 #include "keel/arena.h"
 #include "keel/array.h"
 #include "keel/complex.h"
@@ -48,57 +49,13 @@ using NonDeduced = typename Identity<T>::Type;
 }
 
 template <typename T>
-constexpr void reverse_slice(MutArrayRef<T> s) noexcept {
-    usize lo = 0;
-    usize hi = s.size();
-    while (lo + 1 < hi) {
-        --hi;
-        const T tmp = s[lo];
-        s[lo] = s[hi];
-        s[hi] = tmp;
-        ++lo;
-    }
-}
-
-template <typename T>
-constexpr void rotate_left_inplace(MutArrayRef<T> buf, usize pivot) noexcept {
-    const usize n = buf.size();
-    if (n <= 1 || pivot == 0 || pivot >= n) return;
-    reverse_slice(buf.slice(0, pivot));
-    reverse_slice(buf.slice(pivot, n - pivot));
-    reverse_slice(buf);
-}
-
-template <typename T>
-constexpr void swap_blocks(MutArrayRef<T> a, MutArrayRef<T> b) noexcept {
-    const usize len = a.size();
-    for (usize i = 0; i < len; ++i) {
-        const T tmp = a[i];
-        a[i] = b[i];
-        b[i] = tmp;
-    }
-}
-
-template <typename T>
-constexpr void reverse_blocks(MutArrayRef<T> buf, usize block_count, usize block_len) noexcept {
-    usize lo = 0;
-    usize hi = block_count;
-    while (lo + 1 < hi) {
-        --hi;
-        swap_blocks(buf.slice(lo * block_len, block_len),
-                    buf.slice(hi * block_len, block_len));
-        ++lo;
-    }
-}
-
-template <typename T>
-constexpr void rotate_blocks_left_inplace(
-    MutArrayRef<T> buf, usize block_count, usize pivot_block, usize block_len) noexcept {
-    if (block_count <= 1 || pivot_block == 0 || pivot_block >= block_count || block_len == 0) return;
-    reverse_blocks(buf, pivot_block, block_len);
-    reverse_blocks(buf.slice(pivot_block * block_len, (block_count - pivot_block) * block_len),
-                   block_count - pivot_block, block_len);
-    reverse_blocks(buf, block_count, block_len);
+[[nodiscard]] constexpr bool ranges_disjoint(const T* a, const T* b, usize count) noexcept {
+    if (count == 0) return true;
+    if (__builtin_is_constant_evaluated()) return a != b;
+    const usize pa = reinterpret_cast<usize>(a);
+    const usize pb = reinterpret_cast<usize>(b);
+    const usize bytes = count * sizeof(T);
+    return (pa < pb) ? (pb - pa >= bytes) : (pa - pb >= bytes);
 }
 
 } // namespace detail
@@ -925,14 +882,14 @@ template <typename T>
 constexpr void fftshift_1d_inplace(MutArrayRef<T> buf) noexcept {
     const usize n = buf.size();
     if (n <= 1) return;
-    detail::rotate_left_inplace(buf, (n + 1) / 2);
+    keel::rotate_left(buf, (n + 1) / 2);
 }
 
 template <typename T>
 constexpr void ifftshift_1d_inplace(MutArrayRef<T> buf) noexcept {
     const usize n = buf.size();
     if (n <= 1) return;
-    detail::rotate_left_inplace(buf, n / 2);
+    keel::rotate_left(buf, n / 2);
 }
 
 template <typename T>
@@ -946,17 +903,10 @@ template <typename T>
         fftshift_1d_inplace(dst);
         return Error::ok();
     }
-    if (!(dst.data() + n <= src.data() || src.data() + n <= dst.data())) {
+    if (!detail::ranges_disjoint(src.data(), dst.data(), n)) {
         return ErrorCode::InvalidArgument;
     }
-    const usize pivot = (n + 1) / 2;
-    const usize tail = n - pivot;
-    for (usize i = 0; i < tail; ++i) {
-        dst[i] = src[pivot + i];
-    }
-    for (usize i = 0; i < pivot; ++i) {
-        dst[tail + i] = src[i];
-    }
+    keel::rotate_copy(src, (n + 1) / 2, dst);
     return Error::ok();
 }
 
@@ -971,17 +921,10 @@ template <typename T>
         ifftshift_1d_inplace(dst);
         return Error::ok();
     }
-    if (!(dst.data() + n <= src.data() || src.data() + n <= dst.data())) {
+    if (!detail::ranges_disjoint(src.data(), dst.data(), n)) {
         return ErrorCode::InvalidArgument;
     }
-    const usize pivot = n / 2;
-    const usize tail = n - pivot;
-    for (usize i = 0; i < tail; ++i) {
-        dst[i] = src[pivot + i];
-    }
-    for (usize i = 0; i < pivot; ++i) {
-        dst[tail + i] = src[i];
-    }
+    keel::rotate_copy(src, n / 2, dst);
     return Error::ok();
 }
 
@@ -996,17 +939,17 @@ constexpr void fftshift_2d_inplace(MutMdRef<T, 2, Layout> buf) noexcept {
     if constexpr (IsSame<Layout, LayoutLeft>) {
         if (rows > 1) {
             for (usize c = 0; c < cols; ++c) {
-                detail::rotate_left_inplace(flat.slice(c * rows, rows), pr);
+                keel::rotate_left(flat.slice(c * rows, rows), pr);
             }
         }
-        detail::rotate_blocks_left_inplace(flat, cols, pc, rows);
+        keel::rotate_left(flat, pc * rows);
     } else {
         if (cols > 1) {
             for (usize r = 0; r < rows; ++r) {
-                detail::rotate_left_inplace(flat.slice(r * cols, cols), pc);
+                keel::rotate_left(flat.slice(r * cols, cols), pc);
             }
         }
-        detail::rotate_blocks_left_inplace(flat, rows, pr, cols);
+        keel::rotate_left(flat, pr * cols);
     }
 }
 
@@ -1021,17 +964,17 @@ constexpr void ifftshift_2d_inplace(MutMdRef<T, 2, Layout> buf) noexcept {
     if constexpr (IsSame<Layout, LayoutLeft>) {
         if (rows > 1) {
             for (usize c = 0; c < cols; ++c) {
-                detail::rotate_left_inplace(flat.slice(c * rows, rows), pr);
+                keel::rotate_left(flat.slice(c * rows, rows), pr);
             }
         }
-        detail::rotate_blocks_left_inplace(flat, cols, pc, rows);
+        keel::rotate_left(flat, pc * rows);
     } else {
         if (cols > 1) {
             for (usize r = 0; r < rows; ++r) {
-                detail::rotate_left_inplace(flat.slice(r * cols, cols), pc);
+                keel::rotate_left(flat.slice(r * cols, cols), pc);
             }
         }
-        detail::rotate_blocks_left_inplace(flat, rows, pr, cols);
+        keel::rotate_left(flat, pr * cols);
     }
 }
 
@@ -1049,7 +992,7 @@ template <typename T, IsMdLayout Layout>
         fftshift_2d_inplace(dst);
         return Error::ok();
     }
-    if (!(dst.data() + total <= src.data() || src.data() + total <= dst.data())) {
+    if (!detail::ranges_disjoint(src.data(), dst.data(), total)) {
         return ErrorCode::InvalidArgument;
     }
     const usize pr = (rows + 1) / 2;
@@ -1059,12 +1002,12 @@ template <typename T, IsMdLayout Layout>
     if constexpr (IsSame<Layout, LayoutLeft>) {
         for (usize c = 0; c < cols; ++c) {
             const usize src_c = (c + pc < cols) ? (c + pc) : (c + pc - cols);
-            KEEL_ASSERT(fftshift_1d<T>(src_flat.slice(src_c * rows, rows), dst_flat.slice(c * rows, rows)).is_ok());
+            keel::rotate_copy(src_flat.slice(src_c * rows, rows), pr, dst_flat.slice(c * rows, rows));
         }
     } else {
         for (usize r = 0; r < rows; ++r) {
             const usize src_r = (r + pr < rows) ? (r + pr) : (r + pr - rows);
-            KEEL_ASSERT(fftshift_1d<T>(src_flat.slice(src_r * cols, cols), dst_flat.slice(r * cols, cols)).is_ok());
+            keel::rotate_copy(src_flat.slice(src_r * cols, cols), pc, dst_flat.slice(r * cols, cols));
         }
     }
     return Error::ok();
@@ -1084,7 +1027,7 @@ template <typename T, IsMdLayout Layout>
         ifftshift_2d_inplace(dst);
         return Error::ok();
     }
-    if (!(dst.data() + total <= src.data() || src.data() + total <= dst.data())) {
+    if (!detail::ranges_disjoint(src.data(), dst.data(), total)) {
         return ErrorCode::InvalidArgument;
     }
     const usize pr = rows / 2;
@@ -1094,12 +1037,12 @@ template <typename T, IsMdLayout Layout>
     if constexpr (IsSame<Layout, LayoutLeft>) {
         for (usize c = 0; c < cols; ++c) {
             const usize src_c = (c + pc < cols) ? (c + pc) : (c + pc - cols);
-            KEEL_ASSERT(ifftshift_1d<T>(src_flat.slice(src_c * rows, rows), dst_flat.slice(c * rows, rows)).is_ok());
+            keel::rotate_copy(src_flat.slice(src_c * rows, rows), pr, dst_flat.slice(c * rows, rows));
         }
     } else {
         for (usize r = 0; r < rows; ++r) {
             const usize src_r = (r + pr < rows) ? (r + pr) : (r + pr - rows);
-            KEEL_ASSERT(ifftshift_1d<T>(src_flat.slice(src_r * cols, cols), dst_flat.slice(r * cols, cols)).is_ok());
+            keel::rotate_copy(src_flat.slice(src_r * cols, cols), pc, dst_flat.slice(r * cols, cols));
         }
     }
     return Error::ok();

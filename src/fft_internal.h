@@ -67,7 +67,7 @@ inline constexpr f64 kCosPi32Table[17] = {
 }
 
 template <typename T>
-struct alignas(64) CodeletTwiddles {
+struct CodeletTwiddles {
     T tw16_re[3][4]{};
     T tw16_im[3][4]{};
     T tw32_re[3][8]{};
@@ -96,7 +96,7 @@ struct alignas(64) CodeletTwiddles {
 };
 
 template <typename T>
-inline constexpr CodeletTwiddles<T> kCodeletTw{};
+alignas(64) inline constexpr CodeletTwiddles<T> kCodeletTw{};
 
 struct StockhamStage {
     u8 radix = 0;       // 2, 3, 4, 5, 7, or 8

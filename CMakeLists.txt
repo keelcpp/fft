@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(keel_fft VERSION 1.1.0 LANGUAGES CXX)
+project(keel_fft VERSION 1.1.1 LANGUAGES CXX)
 
 option(KEEL_FFT_WITH_HIGHWAY "Enable Google Highway SIMD acceleration in keel_fft" ON)
 option(KEEL_FFT_WITH_THREADS "Enable multi-threaded parallel execution via keel::parallel_team" ON)
@@ -9,7 +9,7 @@ option(KEEL_FFT_BUILD_TESTS "Build keel_fft unit tests and header purity checks"
 option(KEEL_FFT_BUILD_BENCHMARKS "Build keel_fft head-to-head benchmarks against PocketFFT" OFF)
 
 if(NOT TARGET keel::keel)
-    find_package(keel 1.4.0 QUIET CONFIG)
+    find_package(keel 1.5.3 QUIET CONFIG)
 endif()
 if(NOT TARGET keel::keel)
     include(FetchContent)
@@ -20,7 +20,7 @@ if(NOT TARGET keel::keel)
     FetchContent_Declare(
         keel
         GIT_REPOSITORY https://github.com/keelcpp/keel.git
-        GIT_TAG        66383c8534eedeca2f82d1bf4d12b3b0bbcc12b1
+        GIT_TAG        fccb8894e160e2647ef71badcc3cb358262c13cb
     )
     FetchContent_MakeAvailable(keel)
 endif()
