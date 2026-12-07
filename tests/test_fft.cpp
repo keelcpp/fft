@@ -1937,6 +1937,30 @@ i32 dump_reference(keel::StringRef dir) {
     return 0;
 }
 
+void test_hermitian_and_3d_shifts() {
+    Array<c64> src(4, c64(0.0, 0.0));
+    src[0] = c64(5.0, 9.0);
+    src[1] = c64(2.0, -3.0);
+    src[2] = c64(-4.0, 7.0);
+    src[3] = c64(99.0, 99.0);
+    Array<c64> dst(4, c64(0.0, 0.0));
+    TEST_CHECK(enforce_hermitian_col_major<f64>(src.as_ref(), 4u, 1u, 4u, 0u, dst.as_mut_ref()).is_ok());
+    TEST_CHECK(dst[0] == c64(5.0, 0.0));
+    TEST_CHECK(dst[1] == c64(2.0, -3.0));
+    TEST_CHECK(dst[2] == c64(-4.0, 0.0));
+    TEST_CHECK(dst[3] == c64(2.0, 3.0));
+
+    Array<f64> vol(3u * 2u * 2u, 0.0);
+    for (usize i = 0; i < vol.size(); ++i) vol[i] = keel::as<f64>(i + 1u);
+    Array<f64> shifted(vol.size(), 0.0);
+    Array<f64> restored(vol.size(), 0.0);
+    TEST_CHECK(fftshift_3d_col_major<f64>(vol.as_ref(), 3u, 2u, 2u, false, shifted.as_mut_ref()).is_ok());
+    TEST_CHECK(fftshift_3d_col_major<f64>(shifted.as_ref(), 3u, 2u, 2u, true, restored.as_mut_ref()).is_ok());
+    for (usize i = 0; i < vol.size(); ++i) {
+        TEST_CHECK(restored[i] == vol[i]);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1960,6 +1984,7 @@ int main(int argc, char** argv) {
     test_3d_fft_plans_and_high_level();
     test_dct_plans_and_high_level();
     test_transpose_2d_and_inplace();
+    test_hermitian_and_3d_shifts();
 
     if (g_tests_failed != 0) {
         keel::eprintln("{} test check(s) FAILED ({} passed)", g_tests_failed, g_tests_passed);

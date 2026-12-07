@@ -1663,6 +1663,166 @@ template <typename T, IsMdLayout Layout>
     return Error::ok();
 }
 
+// Reconstruct a full conjugate-symmetric (Hermitian) 2-D column-major spectrum along `axis` (`0` = rows, `1` = cols).
+// Zero-pads or truncates from `orig_len` (`in_rows` when `axis == 0`, `in_cols` when `axis == 1`) to `fft_len`,
+// forces DC and even-Nyquist imaginary parts to zero, and mirrors `dst[L - k] = conj(dst[k])` for `k = 1..(L-1)/2`.
+template <typename T>
+    requires(IsSame<T, f32> || IsSame<T, f64>)
+[[nodiscard]] constexpr Error enforce_hermitian_col_major(
+    ArrayRef<Complex<T>> src,
+    usize in_rows,
+    usize in_cols,
+    usize fft_len,
+    u8 axis,
+    MutArrayRef<Complex<T>> dst) noexcept {
+    if (axis > 1u) {
+        return ErrorCode::InvalidArgument;
+    }
+    const usize out_rows = (axis == 0u) ? fft_len : in_rows;
+    const usize out_cols = (axis == 0u) ? in_cols : fft_len;
+    const usize out_total = detail::sat_mul(out_rows, out_cols);
+    const usize in_total = detail::sat_mul(in_rows, in_cols);
+    if (src.size() < in_total || dst.size() < out_total) {
+        return ErrorCode::InvalidArgument;
+    }
+    if (out_total == 0u) {
+        return Error::ok();
+    }
+    const usize orig_len = (axis == 0u) ? in_rows : in_cols;
+    const Complex<T>* sp = src.data();
+    Complex<T>* dp = dst.data();
+
+    if (axis == 0u) {
+        const usize copy_len = keel::min(orig_len, fft_len);
+        for (usize c = 0u; c < in_cols; ++c) {
+            const Complex<T>* scol = sp + c * in_rows;
+            Complex<T>* dcol = dp + c * out_rows;
+            for (usize j = 0u; j < copy_len; ++j) dcol[j] = scol[j];
+            for (usize j = copy_len; j < fft_len; ++j) dcol[j] = Complex<T>{};
+            dcol[0] = Complex<T>(dcol[0].real(), T(0));
+            for (usize k = 1u; k <= (fft_len - 1u) / 2u; ++k) {
+                dcol[fft_len - k] = keel::conj(dcol[k]);
+            }
+            if (fft_len >= 2u && (fft_len & 1u) == 0u) {
+                dcol[fft_len / 2u] = Complex<T>(dcol[fft_len / 2u].real(), T(0));
+            }
+        }
+    } else {
+        const usize copy_len = keel::min(orig_len, fft_len);
+        for (usize j = 0u; j < copy_len; ++j) {
+            const Complex<T>* scol = sp + j * in_rows;
+            Complex<T>* dcol = dp + j * out_rows;
+            for (usize r = 0u; r < in_rows; ++r) dcol[r] = scol[r];
+        }
+        for (usize j = copy_len; j < fft_len; ++j) {
+            Complex<T>* dcol = dp + j * out_rows;
+            for (usize r = 0u; r < in_rows; ++r) dcol[r] = Complex<T>{};
+        }
+        for (usize r = 0u; r < in_rows; ++r) {
+            dp[r] = Complex<T>(dp[r].real(), T(0));
+        }
+        for (usize k = 1u; k <= (fft_len - 1u) / 2u; ++k) {
+            const Complex<T>* pos = dp + k * out_rows;
+            Complex<T>* neg = dp + (fft_len - k) * out_rows;
+            for (usize r = 0u; r < in_rows; ++r) neg[r] = keel::conj(pos[r]);
+        }
+        if (fft_len >= 2u && (fft_len & 1u) == 0u) {
+            Complex<T>* nyq = dp + (fft_len / 2u) * out_rows;
+            for (usize r = 0u; r < in_rows; ++r) nyq[r] = Complex<T>(nyq[r].real(), T(0));
+        }
+    }
+    return Error::ok();
+}
+
+// Cyclic half-spectrum shift (`fftshift` when `inverse == false`, `ifftshift` when `inverse == true`)
+// along a single 0-based `axis` (`0`, `1`, or `2`) of a column-major `rows x cols x pages` 3-D volume.
+template <typename T>
+[[nodiscard]] constexpr Error fftshift_axis_col_major(
+    detail::NonDeduced<ArrayRef<T>> src,
+    usize rows,
+    usize cols,
+    usize pages,
+    u8 axis,
+    bool inverse,
+    MutArrayRef<T> dst) noexcept {
+    if (axis > 2u) {
+        return ErrorCode::InvalidArgument;
+    }
+    const usize total = detail::sat_mul(detail::sat_mul(rows, cols), pages);
+    if (src.size() < total || dst.size() < total) {
+        return ErrorCode::InvalidArgument;
+    }
+    if (total == 0u) {
+        return Error::ok();
+    }
+    if (!detail::ranges_disjoint(src.data(), dst.data(), total)) {
+        return ErrorCode::InvalidArgument;
+    }
+    auto pick_shift = [inverse](usize ext) constexpr noexcept -> usize {
+        if (ext <= 1u) return 0u;
+        return inverse ? (ext / 2u) : ((ext + 1u) / 2u);
+    };
+    const usize sr = (axis == 0u) ? pick_shift(rows) : 0u;
+    const usize sc = (axis == 1u) ? pick_shift(cols) : 0u;
+    const usize sp = (axis == 2u) ? pick_shift(pages) : 0u;
+    const T* s = src.data();
+    T* d = dst.data();
+    for (usize p = 0u; p < pages; ++p) {
+        const usize ps = sp ? ((p + sp) % pages) : p;
+        for (usize c = 0u; c < cols; ++c) {
+            const usize cs = sc ? ((c + sc) % cols) : c;
+            const T* scol = s + rows * (cs + cols * ps);
+            T* dcol = d + rows * (c + cols * p);
+            if (sr == 0u) {
+                for (usize r = 0u; r < rows; ++r) dcol[r] = scol[r];
+            } else {
+                keel::rotate_copy(ArrayRef<T>(scol, rows), sr, MutArrayRef<T>(dcol, rows));
+            }
+        }
+    }
+    return Error::ok();
+}
+
+// Cyclic half-spectrum shift across ALL non-singleton axes of a column-major `rows x cols x pages` 3-D volume.
+template <typename T>
+[[nodiscard]] inline Error fftshift_3d_col_major(
+    detail::NonDeduced<ArrayRef<T>> src,
+    usize rows,
+    usize cols,
+    usize pages,
+    bool inverse,
+    MutArrayRef<T> dst,
+    Allocator* alloc = nullptr) {
+    const usize total = detail::sat_mul(detail::sat_mul(rows, cols), pages);
+    if (src.size() < total || dst.size() < total) {
+        return ErrorCode::InvalidArgument;
+    }
+    if (total == 0u) {
+        return Error::ok();
+    }
+    ArenaTemp scratch = keel::get_scratch(alloc);
+    Array<T> buf(total, scratch.allocator());
+    keel::copy_n(src.data(), total, buf.data());
+    T* cur = buf.data();
+    T* nxt = dst.data();
+    if (rows > 1u) {
+        KEEL_TRY(fftshift_axis_col_major<T>(ArrayRef<T>(cur, total), rows, cols, pages, 0u, inverse, MutArrayRef<T>(nxt, total)));
+        keel::swap(cur, nxt);
+    }
+    if (cols > 1u) {
+        KEEL_TRY(fftshift_axis_col_major<T>(ArrayRef<T>(cur, total), rows, cols, pages, 1u, inverse, MutArrayRef<T>(nxt, total)));
+        keel::swap(cur, nxt);
+    }
+    if (pages > 1u) {
+        KEEL_TRY(fftshift_axis_col_major<T>(ArrayRef<T>(cur, total), rows, cols, pages, 2u, inverse, MutArrayRef<T>(nxt, total)));
+        keel::swap(cur, nxt);
+    }
+    if (cur != dst.data()) {
+        keel::copy_n(cur, total, dst.data());
+    }
+    return Error::ok();
+}
+
 // ============================================================================
 // Thread Pool Concurrency Control
 // ============================================================================
