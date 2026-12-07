@@ -1959,6 +1959,27 @@ void test_hermitian_and_3d_shifts() {
     for (usize i = 0; i < vol.size(); ++i) {
         TEST_CHECK(restored[i] == vol[i]);
     }
+
+    // 4-D N-D fftshift / ifftshift across all axes and individual axes (including axis >= ndim)
+    const usize dims4d[4] = {3u, 2u, 4u, 3u};
+    Array<u32> t4(3u * 2u * 4u * 3u, 0u);
+    for (usize i = 0u; i < t4.size(); ++i) t4[i] = keel::as<u32>(i + 1u);
+    Array<u32> s4(t4.size(), 0u), r4(t4.size(), 0u);
+    TEST_CHECK(fftshift_nd_col_major<u32>(t4.as_ref(), ArrayRef<usize>(dims4d, 4u), false, s4.as_mut_ref()).is_ok());
+    TEST_CHECK(fftshift_nd_col_major<u32>(s4.as_ref(), ArrayRef<usize>(dims4d, 4u), true, r4.as_mut_ref()).is_ok());
+    for (usize i = 0u; i < t4.size(); ++i) TEST_CHECK(r4[i] == t4[i]);
+    // Verify element (0,0,0,0) in shifted moved from (2,1,2,2) -> wait:
+    // odd axis=3: fftshift indices {2, 0, 1}; even axis=2: {1, 0}; even axis=4: {2, 3, 0, 1}; odd axis=3: {2, 0, 1}
+    TEST_CHECK(s4[0] == t4[2u + 3u * (1u + 2u * (2u + 4u * 2u))]);
+
+    TEST_CHECK(fftshift_axis_nd_col_major<u32>(t4.as_ref(), ArrayRef<usize>(dims4d, 4u), 3u, false, s4.as_mut_ref()).is_ok());
+    TEST_CHECK(fftshift_axis_nd_col_major<u32>(s4.as_ref(), ArrayRef<usize>(dims4d, 4u), 3u, true, r4.as_mut_ref()).is_ok());
+    for (usize i = 0u; i < t4.size(); ++i) TEST_CHECK(r4[i] == t4[i]);
+    TEST_CHECK(s4[0] == t4[3u * 2u * 4u * 2u]);
+
+    // Trailing singleton axis >= ndim is an exact copy
+    TEST_CHECK(fftshift_axis_nd_col_major<u32>(t4.as_ref(), ArrayRef<usize>(dims4d, 4u), 5u, false, s4.as_mut_ref()).is_ok());
+    for (usize i = 0u; i < t4.size(); ++i) TEST_CHECK(s4[i] == t4[i]);
 }
 
 } // namespace

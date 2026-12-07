@@ -1823,6 +1823,120 @@ template <typename T>
     return Error::ok();
 }
 
+// Cyclic half-spectrum shift (`fftshift` when `inverse == false`, `ifftshift` when `inverse == true`)
+// along a single 0-based `axis` of a column-major N-D tensor with shape `dims`.
+// Axes with `axis >= dims.size()` or `dims[axis] <= 1` act as trailing singletons (no-op copy).
+template <typename T>
+[[nodiscard]] constexpr Error fftshift_axis_nd_col_major(
+    detail::NonDeduced<ArrayRef<T>> src,
+    ArrayRef<usize> dims,
+    usize axis,
+    bool inverse,
+    MutArrayRef<T> dst) noexcept {
+    if (dims.empty()) {
+        return ErrorCode::InvalidArgument;
+    }
+    usize total = 1u;
+    for (usize k = 0u; k < dims.size(); ++k) {
+        total = detail::sat_mul(total, dims[k]);
+    }
+    if (src.size() < total || dst.size() < total) {
+        return ErrorCode::InvalidArgument;
+    }
+    if (total == 0u) {
+        return Error::ok();
+    }
+    if (!detail::ranges_disjoint(src.data(), dst.data(), total)) {
+        return ErrorCode::InvalidArgument;
+    }
+    if (axis >= dims.size() || dims[axis] <= 1u) {
+        keel::copy_n(src.data(), total, dst.data());
+        return Error::ok();
+    }
+    usize inner = 1u;
+    for (usize k = 0u; k < axis; ++k) {
+        inner *= dims[k];
+    }
+    const usize extent = dims[axis];
+    usize outer = 1u;
+    for (usize k = axis + 1u; k < dims.size(); ++k) {
+        outer *= dims[k];
+    }
+    if (inner == 1u) {
+        return fftshift_axis_col_major<T>(src, extent, outer, 1u, 0u, inverse, dst);
+    }
+    return fftshift_axis_col_major<T>(src, inner, extent, outer, 1u, inverse, dst);
+}
+
+// Cyclic half-spectrum shift across ALL non-singleton axes of a column-major N-D tensor with shape `dims`.
+template <typename T>
+[[nodiscard]] inline Error fftshift_nd_col_major(
+    detail::NonDeduced<ArrayRef<T>> src,
+    ArrayRef<usize> dims,
+    bool inverse,
+    MutArrayRef<T> dst,
+    Allocator* alloc = nullptr) {
+    if (dims.empty()) {
+        return ErrorCode::InvalidArgument;
+    }
+    usize total = 1u;
+    usize active_axes = 0u;
+    for (usize k = 0u; k < dims.size(); ++k) {
+        total = detail::sat_mul(total, dims[k]);
+        if (dims[k] > 1u) ++active_axes;
+    }
+    if (src.size() < total || dst.size() < total) {
+        return ErrorCode::InvalidArgument;
+    }
+    if (total == 0u) {
+        return Error::ok();
+    }
+    if (active_axes == 0u) {
+        if (src.data() != dst.data()) {
+            keel::copy_n(src.data(), total, dst.data());
+        }
+        return Error::ok();
+    }
+    ArenaTemp scratch = keel::get_scratch(alloc);
+    auto make_buf = [&]() {
+        if constexpr (IsTriviallyCopyable<T>) {
+            return Array<T>::uninit(total, scratch.allocator());
+        } else {
+            return Array<T>(total, scratch.allocator());
+        }
+    };
+    Array<T> buf = make_buf();
+    keel::copy_n(src.data(), total, buf.data());
+    T* cur = buf.data();
+    T* nxt = dst.data();
+    if (cur == nxt) {
+        Array<T> tmp = make_buf();
+        nxt = tmp.data();
+        for (usize k = 0u; k < dims.size(); ++k) {
+            if (dims[k] > 1u) {
+                KEEL_TRY(fftshift_axis_nd_col_major<T>(
+                    ArrayRef<T>(cur, total), dims, k, inverse, MutArrayRef<T>(nxt, total)));
+                keel::swap(cur, nxt);
+            }
+        }
+        if (cur != dst.data()) {
+            keel::copy_n(cur, total, dst.data());
+        }
+        return Error::ok();
+    }
+    for (usize k = 0u; k < dims.size(); ++k) {
+        if (dims[k] > 1u) {
+            KEEL_TRY(fftshift_axis_nd_col_major<T>(
+                ArrayRef<T>(cur, total), dims, k, inverse, MutArrayRef<T>(nxt, total)));
+            keel::swap(cur, nxt);
+        }
+    }
+    if (cur != dst.data()) {
+        keel::copy_n(cur, total, dst.data());
+    }
+    return Error::ok();
+}
+
 // ============================================================================
 // Thread Pool Concurrency Control
 // ============================================================================
