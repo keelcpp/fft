@@ -56,6 +56,7 @@ endif()
 set(KEEL_FFT_SOURCES
     src/fft.cpp
     src/fft_3d.cpp
+    src/fft_nd.cpp
     src/fft_dct_transpose.cpp
 )
 

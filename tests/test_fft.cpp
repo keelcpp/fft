@@ -1982,6 +1982,77 @@ void test_hermitian_and_3d_shifts() {
     for (usize i = 0u; i < t4.size(); ++i) TEST_CHECK(s4[i] == t4[i]);
 }
 
+void test_nd_transforms_and_resizing() {
+    Rng rng;
+    // 3-D complex roundtrip (same shape)
+    const usize d3[3] = {3u, 4u, 5u};
+    const usize n3 = 3u * 4u * 5u;
+    Array<c64> c3(n3, c64(0.0, 0.0)), f3(n3, c64(0.0, 0.0)), r3(n3, c64(0.0, 0.0));
+    for (usize i = 0u; i < n3; ++i) {
+        c3[i] = c64(rng.next_f64(), rng.next_f64());
+    }
+    TEST_CHECK(fft_nd_col_major(c3.as_ref(), ArrayRef<usize>(d3, 3u), FftDirection::Forward,
+                                f3.as_mut_ref(), ArrayRef<usize>(d3, 3u)).is_ok());
+    TEST_CHECK(fft_nd_col_major(f3.as_ref(), ArrayRef<usize>(d3, 3u), FftDirection::Inverse,
+                                r3.as_mut_ref(), ArrayRef<usize>(d3, 3u)).is_ok());
+    TEST_CHECK(max_abs_diff_c64(r3.as_ref(), c3.as_ref()) < 1e-12);
+
+    // 4-D real with mixed pad (3->5, 2->4) and crop (4->2, 3->1)
+    const usize sd4[4] = {3u, 2u, 4u, 3u};
+    const usize dd4[4] = {5u, 4u, 2u, 1u};
+    const usize sn4 = 3u * 2u * 4u * 3u;
+    const usize dn4 = 5u * 4u * 2u * 1u;
+    Array<f64> r4(sn4, 0.0);
+    for (usize i = 0u; i < sn4; ++i) r4[i] = rng.next_f64();
+
+    Array<c64> nd_out(dn4, c64(0.0, 0.0));
+    TEST_CHECK(fft_nd_real_col_major(r4.as_ref(), ArrayRef<usize>(sd4, 4u), FftDirection::Forward,
+                                     FftNormalization::Backward, nd_out.as_mut_ref(),
+                                     ArrayRef<usize>(dd4, 4u)).is_ok());
+
+    // Reference by explicit pad/crop box then 4-D complex transform
+    Array<c64> ref_in(dn4, c64(0.0, 0.0));
+    for (usize i2 = 0u; i2 < 2u; ++i2) {
+        for (usize i1 = 0u; i1 < 2u; ++i1) {
+            for (usize i0 = 0u; i0 < 3u; ++i0) {
+                ref_in[i0 + 5u * (i1 + 4u * i2)] = c64(r4[i0 + 3u * (i1 + 2u * i2)], 0.0);
+            }
+        }
+    }
+    Array<c64> ref_out(dn4, c64(0.0, 0.0));
+    TEST_CHECK(fft_nd_col_major(ref_in.as_ref(), ArrayRef<usize>(dd4, 4u), FftDirection::Forward,
+                                ref_out.as_mut_ref(), ArrayRef<usize>(dd4, 4u)).is_ok());
+    TEST_CHECK(max_abs_diff_c64(nd_out.as_ref(), ref_out.as_ref()) < 1e-12);
+
+    // Real Inverse direction check + f32 check
+    Array<f64> s_small(6u, 0.0);
+    for (usize i = 0u; i < 6u; ++i) s_small[i] = keel::as<f64>(i + 1u);
+    const usize ds[2] = {2u, 3u};
+    Array<c64> inv_real(6u, c64(0.0, 0.0)), fwd_real(6u, c64(0.0, 0.0));
+    TEST_CHECK(fft_nd_real_col_major(s_small.as_ref(), ArrayRef<usize>(ds, 2u), FftDirection::Forward,
+                                     FftNormalization::None, fwd_real.as_mut_ref(),
+                                     ArrayRef<usize>(ds, 2u)).is_ok());
+    TEST_CHECK(fft_nd_real_col_major(s_small.as_ref(), ArrayRef<usize>(ds, 2u), FftDirection::Inverse,
+                                     FftNormalization::Backward, inv_real.as_mut_ref(),
+                                     ArrayRef<usize>(ds, 2u)).is_ok());
+    for (usize i = 0u; i < 6u; ++i) {
+        TEST_CHECK(keel::abs(inv_real[i].re - fwd_real[i].re / 6.0) < 1e-12);
+        TEST_CHECK(keel::abs(inv_real[i].im + fwd_real[i].im / 6.0) < 1e-12);
+    }
+
+    Array<f32> r32(6u, 0.0f);
+    for (usize i = 0u; i < 6u; ++i) r32[i] = keel::as<f32>(i + 1u);
+    Array<c32> f32_out(6u, c32(0.0f, 0.0f)), c32_round(6u, c32(0.0f, 0.0f));
+    TEST_CHECK(fft_nd_real_col_major(r32.as_ref(), ArrayRef<usize>(ds, 2u), f32_out.as_mut_ref(),
+                                     ArrayRef<usize>(ds, 2u)).is_ok());
+    TEST_CHECK(fft_nd_col_major(f32_out.as_ref(), ArrayRef<usize>(ds, 2u), FftDirection::Inverse,
+                                c32_round.as_mut_ref(), ArrayRef<usize>(ds, 2u)).is_ok());
+    for (usize i = 0u; i < 6u; ++i) {
+        TEST_CHECK(keel::abs(keel::as<f64>(c32_round[i].re - r32[i])) < 1e-5);
+        TEST_CHECK(keel::abs(keel::as<f64>(c32_round[i].im)) < 1e-5);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2006,6 +2077,7 @@ int main(int argc, char** argv) {
     test_dct_plans_and_high_level();
     test_transpose_2d_and_inplace();
     test_hermitian_and_3d_shifts();
+    test_nd_transforms_and_resizing();
 
     if (g_tests_failed != 0) {
         keel::eprintln("{} test check(s) FAILED ({} passed)", g_tests_failed, g_tests_passed);

@@ -1354,6 +1354,78 @@ static_assert(IsNothrowMoveConstructible<FftPlan3DF32> && IsNothrowDestructible<
 }
 
 // ============================================================================
+// High-Level N-D Transforms (Column-Major with Optional Per-Axis Pad/Crop)
+// ============================================================================
+
+[[nodiscard]] Error fft_nd_col_major(ArrayRef<c64> src, ArrayRef<usize> src_dims,
+                                     FftDirection dir, FftNormalization norm,
+                                     MutArrayRef<c64> dst, ArrayRef<usize> dst_dims,
+                                     Allocator* alloc = nullptr);
+[[nodiscard]] inline Error fft_nd_col_major(ArrayRef<c64> src, ArrayRef<usize> src_dims,
+                                            FftDirection dir, MutArrayRef<c64> dst,
+                                            ArrayRef<usize> dst_dims,
+                                            Allocator* alloc = nullptr) {
+    return fft_nd_col_major(src, src_dims, dir, FftNormalization::Backward, dst, dst_dims, alloc);
+}
+[[nodiscard]] inline Error fft_nd_col_major(ArrayRef<c64> src, ArrayRef<usize> src_dims,
+                                            MutArrayRef<c64> dst, ArrayRef<usize> dst_dims,
+                                            Allocator* alloc = nullptr) {
+    return fft_nd_col_major(src, src_dims, FftDirection::Forward, FftNormalization::Backward,
+                            dst, dst_dims, alloc);
+}
+
+[[nodiscard]] Error fft_nd_col_major(ArrayRef<c32> src, ArrayRef<usize> src_dims,
+                                     FftDirection dir, FftNormalization norm,
+                                     MutArrayRef<c32> dst, ArrayRef<usize> dst_dims,
+                                     Allocator* alloc = nullptr);
+[[nodiscard]] inline Error fft_nd_col_major(ArrayRef<c32> src, ArrayRef<usize> src_dims,
+                                            FftDirection dir, MutArrayRef<c32> dst,
+                                            ArrayRef<usize> dst_dims,
+                                            Allocator* alloc = nullptr) {
+    return fft_nd_col_major(src, src_dims, dir, FftNormalization::Backward, dst, dst_dims, alloc);
+}
+[[nodiscard]] inline Error fft_nd_col_major(ArrayRef<c32> src, ArrayRef<usize> src_dims,
+                                            MutArrayRef<c32> dst, ArrayRef<usize> dst_dims,
+                                            Allocator* alloc = nullptr) {
+    return fft_nd_col_major(src, src_dims, FftDirection::Forward, FftNormalization::Backward,
+                            dst, dst_dims, alloc);
+}
+
+[[nodiscard]] Error fft_nd_real_col_major(ArrayRef<f64> src, ArrayRef<usize> src_dims,
+                                          FftDirection dir, FftNormalization norm,
+                                          MutArrayRef<c64> dst, ArrayRef<usize> dst_dims,
+                                          Allocator* alloc = nullptr);
+[[nodiscard]] inline Error fft_nd_real_col_major(ArrayRef<f64> src, ArrayRef<usize> src_dims,
+                                                 FftNormalization norm, MutArrayRef<c64> dst,
+                                                 ArrayRef<usize> dst_dims,
+                                                 Allocator* alloc = nullptr) {
+    return fft_nd_real_col_major(src, src_dims, FftDirection::Forward, norm, dst, dst_dims, alloc);
+}
+[[nodiscard]] inline Error fft_nd_real_col_major(ArrayRef<f64> src, ArrayRef<usize> src_dims,
+                                                 MutArrayRef<c64> dst, ArrayRef<usize> dst_dims,
+                                                 Allocator* alloc = nullptr) {
+    return fft_nd_real_col_major(src, src_dims, FftDirection::Forward, FftNormalization::Backward,
+                                 dst, dst_dims, alloc);
+}
+
+[[nodiscard]] Error fft_nd_real_col_major(ArrayRef<f32> src, ArrayRef<usize> src_dims,
+                                          FftDirection dir, FftNormalization norm,
+                                          MutArrayRef<c32> dst, ArrayRef<usize> dst_dims,
+                                          Allocator* alloc = nullptr);
+[[nodiscard]] inline Error fft_nd_real_col_major(ArrayRef<f32> src, ArrayRef<usize> src_dims,
+                                                 FftNormalization norm, MutArrayRef<c32> dst,
+                                                 ArrayRef<usize> dst_dims,
+                                                 Allocator* alloc = nullptr) {
+    return fft_nd_real_col_major(src, src_dims, FftDirection::Forward, norm, dst, dst_dims, alloc);
+}
+[[nodiscard]] inline Error fft_nd_real_col_major(ArrayRef<f32> src, ArrayRef<usize> src_dims,
+                                                 MutArrayRef<c32> dst, ArrayRef<usize> dst_dims,
+                                                 Allocator* alloc = nullptr) {
+    return fft_nd_real_col_major(src, src_dims, FftDirection::Forward, FftNormalization::Backward,
+                                 dst, dst_dims, alloc);
+}
+
+// ============================================================================
 // Reusable Orthonormal 1-D DCT Plans (DCT-I..IV & IDCT-I..IV) & Helpers
 // ============================================================================
 
