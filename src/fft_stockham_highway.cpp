@@ -1134,8 +1134,7 @@ bool try_stage_l8_fastpath(const T* src_re, const T* src_im,
         return false;
     }
 #else
-    (void)src_re; (void)src_im; (void)dst_ptr; (void)dst_im_opt;
-    (void)st; (void)wr; (void)wi; (void)scale;
+    keel::unused(src_re, src_im, dst_ptr, dst_im_opt, st, wr, wi, scale);
     return false;
 #endif
 }
@@ -1503,8 +1502,7 @@ bool try_hwy_stage01_radix64(const void* src_ptr, const T* src_im_opt,
                              T scale) noexcept {
 #if HWY_CAP_GE256
     if constexpr (!IsSame<T, f32>) {
-        (void)src_ptr; (void)src_im_opt; (void)dst_ptr; (void)dst_im_opt;
-        (void)stages; (void)stage_count; (void)scale;
+        keel::unused(src_ptr, src_im_opt, dst_ptr, dst_im_opt, stages, stage_count, scale);
         return false;
     } else {
     if (stage_count < 2 || stages[0].radix != 8 || stages[1].radix != 8) {
@@ -1818,13 +1816,7 @@ bool try_hwy_stage01_radix64(const void* src_ptr, const T* src_im_opt,
     return true;
     }
 #else
-    (void)src_ptr;
-    (void)src_im_opt;
-    (void)dst_ptr;
-    (void)dst_im_opt;
-    (void)stages;
-    (void)stage_count;
-    (void)scale;
+    keel::unused(src_ptr, src_im_opt, dst_ptr, dst_im_opt, stages, stage_count, scale);
     return false;
 #endif
 }

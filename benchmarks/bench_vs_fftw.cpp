@@ -223,7 +223,7 @@ bool try_load_fftw(FftwApi<R>& api, StringRef explicit_dir) {
     }
 
     if (api.init_threads) {
-        (void)api.init_threads();
+        keel::discard(api.init_threads());
     }
     if (api.set_timelimit) {
         api.set_timelimit(0.25);
@@ -380,7 +380,7 @@ void run_1d_c2c_suite(const FftwApi<T>& fw, u32 threads, bool with_measure) {
         // Fill input AFTER FFTW_MEASURE planning (FFTW overwrites buffers during planning)
         fill_complex_signal<T>(in.mut_ref());
 
-        (void)plan.exec(in.ref(), FftDirection::Forward, FftNormalization::Backward, out_k.mut_ref());
+        keel::discard(plan.exec(in.ref(), FftDirection::Forward, FftNormalization::Backward, out_k.mut_ref()));
         f64 rel_err = 0.0;
         if (p_est) {
             fw.execute_dft(p_est, in.data(), out_f.data());
@@ -389,7 +389,7 @@ void run_1d_c2c_suite(const FftwApi<T>& fw, u32 threads, bool with_measure) {
 
         const f64 batch_ms = (n >= 1048576) ? 40.0 : 16.0;
         const f64 k_us = bench_us([&]() {
-            (void)plan.exec(in.ref(), FftDirection::Forward, FftNormalization::Backward, out_k.mut_ref());
+            keel::discard(plan.exec(in.ref(), FftDirection::Forward, FftNormalization::Backward, out_k.mut_ref()));
             g_sink += as<f64>(out_k.data()[0].re);
         }, batch_ms);
 
@@ -455,7 +455,7 @@ void run_1d_rfft_suite(const FftwApi<T>& fw, u32 threads, bool with_measure) {
 
         fill_real_signal<T>(in.mut_ref());
 
-        (void)plan.exec_rfft(in.ref(), FftNormalization::Backward, out_k.mut_ref());
+        keel::discard(plan.exec_rfft(in.ref(), FftNormalization::Backward, out_k.mut_ref()));
         f64 rel_err = 0.0;
         if (p_est) {
             fw.execute_dft_r2c(p_est, in.data(), out_f.data());
@@ -464,7 +464,7 @@ void run_1d_rfft_suite(const FftwApi<T>& fw, u32 threads, bool with_measure) {
 
         const f64 batch_ms = (n >= 1048576) ? 40.0 : 16.0;
         const f64 k_us = bench_us([&]() {
-            (void)plan.exec_rfft(in.ref(), FftNormalization::Backward, out_k.mut_ref());
+            keel::discard(plan.exec_rfft(in.ref(), FftNormalization::Backward, out_k.mut_ref()));
             g_sink += as<f64>(out_k.data()[0].re);
         }, batch_ms);
 
@@ -544,7 +544,7 @@ void run_batch_and_2d_suite(const FftwApi<T>& fw, u32 threads, bool with_measure
         }
 
         fill_complex_signal<T>(in.mut_ref());
-        (void)plan.exec_batch(in.ref(), layout, FftDirection::Forward, FftNormalization::Backward, out_k.mut_ref());
+        keel::discard(plan.exec_batch(in.ref(), layout, FftDirection::Forward, FftNormalization::Backward, out_k.mut_ref()));
         f64 rel_err = 0.0;
         if (p_est) {
             fw.execute_dft(p_est, in.data(), out_f.data());
@@ -552,7 +552,7 @@ void run_batch_and_2d_suite(const FftwApi<T>& fw, u32 threads, bool with_measure
         }
 
         const f64 k_us = bench_us([&]() {
-            (void)plan.exec_batch(in.ref(), layout, FftDirection::Forward, FftNormalization::Backward, out_k.mut_ref());
+            keel::discard(plan.exec_batch(in.ref(), layout, FftDirection::Forward, FftNormalization::Backward, out_k.mut_ref()));
             g_sink += as<f64>(out_k.data()[0].re);
         }, 25.0);
 
@@ -575,7 +575,7 @@ void run_batch_and_2d_suite(const FftwApi<T>& fw, u32 threads, bool with_measure
         }
 
         char label[64];
-        (void)format_buf(label, sizeof(label), "Batch %zux%zu C2C", b, n);
+        keel::discard(format_buf(label, sizeof(label), "Batch %zux%zu C2C", b, n));
         const f64 gf = c2c_gflops_from_us(total, keel::log2(as<f64>(n)), k_us);
         print("%-24s | %10.2f | %9.2f | %10.2f | %7.2fx | %10.2f | %7.2fx | %9.2e\n",
               label, k_us, gf,
@@ -613,7 +613,7 @@ void run_batch_and_2d_suite(const FftwApi<T>& fw, u32 threads, bool with_measure
         }
 
         fill_complex_signal<T>(in.mut_ref());
-        (void)plan.exec_batch(in.ref(), layout, FftDirection::Forward, FftNormalization::Backward, out_k.mut_ref());
+        keel::discard(plan.exec_batch(in.ref(), layout, FftDirection::Forward, FftNormalization::Backward, out_k.mut_ref()));
         f64 rel_err = 0.0;
         if (p_est) {
             fw.execute_dft(p_est, in.data(), out_f.data());
@@ -621,7 +621,7 @@ void run_batch_and_2d_suite(const FftwApi<T>& fw, u32 threads, bool with_measure
         }
 
         const f64 k_us = bench_us([&]() {
-            (void)plan.exec_batch(in.ref(), layout, FftDirection::Forward, FftNormalization::Backward, out_k.mut_ref());
+            keel::discard(plan.exec_batch(in.ref(), layout, FftDirection::Forward, FftNormalization::Backward, out_k.mut_ref()));
             g_sink += as<f64>(out_k.data()[0].re);
         }, 25.0);
         f64 est_us = 0.0, meas_us = 0.0;
@@ -664,9 +664,9 @@ void run_batch_and_2d_suite(const FftwApi<T>& fw, u32 threads, bool with_measure
         }
 
         fill_complex_signal<T>(in.mut_ref());
-        (void)fft_2d(RowMatRef<Complex<T>>(in.ref(), dim, dim),
-                     FftDirection::Forward, FftNormalization::Backward,
-                     MutRowMatRef<Complex<T>>(out_k.mut_ref(), dim, dim));
+        keel::discard(fft_2d(RowMatRef<Complex<T>>(in.ref(), dim, dim),
+                             FftDirection::Forward, FftNormalization::Backward,
+                             MutRowMatRef<Complex<T>>(out_k.mut_ref(), dim, dim)));
         f64 rel_err = 0.0;
         if (p_est) {
             fw.execute_dft(p_est, in.data(), out_f.data());
@@ -675,9 +675,9 @@ void run_batch_and_2d_suite(const FftwApi<T>& fw, u32 threads, bool with_measure
 
         const f64 batch_ms = (dim >= 1024) ? 45.0 : 20.0;
         const f64 k_us = bench_us([&]() {
-            (void)fft_2d(RowMatRef<Complex<T>>(in.ref(), dim, dim),
-                         FftDirection::Forward, FftNormalization::Backward,
-                         MutRowMatRef<Complex<T>>(out_k.mut_ref(), dim, dim));
+            keel::discard(fft_2d(RowMatRef<Complex<T>>(in.ref(), dim, dim),
+                                 FftDirection::Forward, FftNormalization::Backward,
+                                 MutRowMatRef<Complex<T>>(out_k.mut_ref(), dim, dim)));
             g_sink += as<f64>(out_k.data()[0].re);
         }, batch_ms);
 
@@ -698,7 +698,7 @@ void run_batch_and_2d_suite(const FftwApi<T>& fw, u32 threads, bool with_measure
         }
 
         char label[64];
-        (void)format_buf(label, sizeof(label), "2D %zux%zu C2C", dim, dim);
+        keel::discard(format_buf(label, sizeof(label), "2D %zux%zu C2C", dim, dim));
         const f64 gf = c2c_gflops_from_us(total, 2.0 * keel::log2(as<f64>(dim)), k_us);
         print("%-24s | %10.2f | %9.2f | %10.2f | %7.2fx | %10.2f | %7.2fx | %9.2e\n",
               label, k_us, gf,
@@ -722,9 +722,9 @@ void run_batch_and_2d_suite(const FftwApi<T>& fw, u32 threads, bool with_measure
         }
 
         fill_real_signal<T>(rin.mut_ref());
-        (void)rfft_2d(RowMatRef<T>(rin.ref(), dim, dim),
-                      FftNormalization::Backward,
-                      MutRowMatRef<Complex<T>>(rout_k.mut_ref(), dim, h));
+        keel::discard(rfft_2d(RowMatRef<T>(rin.ref(), dim, dim),
+                              FftNormalization::Backward,
+                              MutRowMatRef<Complex<T>>(rout_k.mut_ref(), dim, h)));
         f64 r_err = 0.0;
         if (pr_est) {
             fw.execute_dft_r2c(pr_est, rin.data(), rout_f.data());
@@ -732,9 +732,9 @@ void run_batch_and_2d_suite(const FftwApi<T>& fw, u32 threads, bool with_measure
         }
 
         const f64 kr_us = bench_us([&]() {
-            (void)rfft_2d(RowMatRef<T>(rin.ref(), dim, dim),
-                          FftNormalization::Backward,
-                          MutRowMatRef<Complex<T>>(rout_k.mut_ref(), dim, h));
+            keel::discard(rfft_2d(RowMatRef<T>(rin.ref(), dim, dim),
+                                  FftNormalization::Backward,
+                                  MutRowMatRef<Complex<T>>(rout_k.mut_ref(), dim, h)));
             g_sink += as<f64>(rout_k.data()[0].re);
         }, batch_ms);
 
@@ -754,7 +754,7 @@ void run_batch_and_2d_suite(const FftwApi<T>& fw, u32 threads, bool with_measure
             fw.destroy_plan(pr_meas);
         }
 
-        (void)format_buf(label, sizeof(label), "2D %zux%zu RFFT", dim, dim);
+        keel::discard(format_buf(label, sizeof(label), "2D %zux%zu RFFT", dim, dim));
         const f64 rgf = rfft_gflops_from_us(total, 2.0 * keel::log2(as<f64>(dim)), kr_us);
         print("%-24s | %10.2f | %9.2f | %10.2f | %7.2fx | %10.2f | %7.2fx | %9.2e\n",
               label, kr_us, rgf,
@@ -800,16 +800,16 @@ void configure_keel_fft_threads(u32 threads) {
 #if defined(KEEL_FFT_HAS_THREAD_API)
     keel::fft::set_num_threads(threads);
 #else
-    (void)threads;
+    keel::unused(threads);
 #endif
 }
 
 u32 query_keel_fft_threads(u32 requested) {
 #if defined(KEEL_FFT_HAS_THREAD_API)
-    (void)requested;
+    keel::unused(requested);
     return keel::fft::get_num_threads();
 #else
-    (void)requested;
+    keel::unused(requested);
     return 1u;
 #endif
 }
@@ -844,8 +844,8 @@ int main(int argc, char** argv) {
 
     FftwApi<f64> fw64;
     FftwApi<f32> fw32;
-    (void)try_load_fftw(fw64, fftw_dir);
-    (void)try_load_fftw(fw32, fftw_dir);
+    keel::discard(try_load_fftw(fw64, fftw_dir));
+    keel::discard(try_load_fftw(fw32, fftw_dir));
 
     println("=== keel::fft vs FFTW3 Head-to-Head Benchmark ===");
     println("CPU arch: {} | requested threads: {} | keel::fft active threads: {} | FFTW threads: {}",

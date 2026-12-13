@@ -114,9 +114,9 @@ void run_c2c_f64_suite() {
         const FftPlan1D& plan = *plan_res;
 
         Arena rt_scratch(usize{16} * 1024 * 1024);
-        (void)plan.exec(in.as_ref(), FftDirection::Forward, FftNormalization::Backward, out.as_mut_ref(), rt_scratch);
+        keel::discard(plan.exec(in.as_ref(), FftDirection::Forward, FftNormalization::Backward, out.as_mut_ref(), rt_scratch));
         const f64 keel_ns = bench_ns_per_op([&]() {
-            (void)plan.exec(in.as_ref(), FftDirection::Forward, FftNormalization::Backward, out.as_mut_ref(), rt_scratch);
+            keel::discard(plan.exec(in.as_ref(), FftDirection::Forward, FftNormalization::Backward, out.as_mut_ref(), rt_scratch));
             g_sink += out[0].real();
         });
 
@@ -133,7 +133,7 @@ void run_c2c_f64_suite() {
         });
 
         Array<c64> k_chk(n, c64(0.0, 0.0));
-        (void)plan.exec(in.as_ref(), FftDirection::Forward, FftNormalization::Backward, k_chk.as_mut_ref());
+        keel::discard(plan.exec(in.as_ref(), FftDirection::Forward, FftNormalization::Backward, k_chk.as_mut_ref()));
         f64 max_err = 0.0;
         for (usize i = 0; i < n; ++i) {
             const f64 dr = k_chk[i].re - p_out[i].real();
@@ -165,9 +165,9 @@ void run_c2c_f32_suite() {
         const FftPlan1DF32& plan = *plan_res;
 
         Arena rt_scratch(usize{16} * 1024 * 1024);
-        (void)plan.exec(in.as_ref(), FftDirection::Forward, FftNormalization::Backward, out.as_mut_ref(), rt_scratch);
+        keel::discard(plan.exec(in.as_ref(), FftDirection::Forward, FftNormalization::Backward, out.as_mut_ref(), rt_scratch));
         const f64 keel_ns = bench_ns_per_op([&]() {
-            (void)plan.exec(in.as_ref(), FftDirection::Forward, FftNormalization::Backward, out.as_mut_ref(), rt_scratch);
+            keel::discard(plan.exec(in.as_ref(), FftDirection::Forward, FftNormalization::Backward, out.as_mut_ref(), rt_scratch));
             g_sink += as<f64>(out[0].real());
         });
 
@@ -211,11 +211,11 @@ void run_rfft_suite() {
 
         Arena rt_scratch(usize{16} * 1024 * 1024);
         const f64 k64_ns = bench_ns_per_op([&]() {
-            (void)p64.exec_rfft(in64.as_ref(), FftNormalization::Backward, out64.as_mut_ref(), rt_scratch);
+            keel::discard(p64.exec_rfft(in64.as_ref(), FftNormalization::Backward, out64.as_mut_ref(), rt_scratch));
             g_sink += out64[0].real();
         });
         const f64 k32_ns = bench_ns_per_op([&]() {
-            (void)p32.exec_rfft(in32.as_ref(), FftNormalization::Backward, out32.as_mut_ref(), rt_scratch);
+            keel::discard(p32.exec_rfft(in32.as_ref(), FftNormalization::Backward, out32.as_mut_ref(), rt_scratch));
             g_sink += as<f64>(out32[0].real());
         });
 
@@ -237,7 +237,7 @@ void run_rfft_suite() {
             g_sink += as<f64>(out32[0].real());
         });
 
-        (void)rfft_gflops(n, k64_ns);
+        keel::discard(rfft_gflops(n, k64_ns));
         keel::print("%8zu | %10.1f | %10.1f | %7.2fx || %10.1f | %10.1f | %7.2fx\n",
                     n, k64_ns, pf64_ns, k64_ns / pf64_ns,
                     k32_ns, pf32_ns, k32_ns / pf32_ns);
@@ -258,7 +258,7 @@ void run_2d_and_batch_suite() {
         const auto layout = FftBatchLayout::contiguous(b, n);
 
         const f64 k64 = bench_ns_per_op([&]() {
-            (void)p64.exec_batch(in64.as_ref(), layout, FftDirection::Forward, FftNormalization::Backward, out64.as_mut_ref(), scratch);
+            keel::discard(p64.exec_batch(in64.as_ref(), layout, FftDirection::Forward, FftNormalization::Backward, out64.as_mut_ref(), scratch));
             g_sink += out64[0].re;
         }) / 1e3;
 
@@ -283,7 +283,7 @@ void run_2d_and_batch_suite() {
         const auto layout = FftBatchLayout::contiguous(b, n);
 
         const f64 k32 = bench_ns_per_op([&]() {
-            (void)p32.exec_batch(in32.as_ref(), layout, FftDirection::Forward, FftNormalization::Backward, out32.as_mut_ref(), scratch);
+            keel::discard(p32.exec_batch(in32.as_ref(), layout, FftDirection::Forward, FftNormalization::Backward, out32.as_mut_ref(), scratch));
             g_sink += as<f64>(out32[0].re);
         }) / 1e3;
 
@@ -309,7 +309,7 @@ void run_2d_and_batch_suite() {
         const auto layout = FftBatchLayout::contiguous(b, n, n, h);
 
         const f64 k32 = bench_ns_per_op([&]() {
-            (void)p32.exec_batch_rfft(in32.as_ref(), layout, FftNormalization::Backward, out32.as_mut_ref(), scratch);
+            keel::discard(p32.exec_batch_rfft(in32.as_ref(), layout, FftNormalization::Backward, out32.as_mut_ref(), scratch));
             g_sink += as<f64>(out32[0].re);
         }) / 1e3;
 
@@ -331,9 +331,9 @@ void run_2d_and_batch_suite() {
         Arena scratch(usize{32} * 1024 * 1024);
 
         const f64 k2d = bench_ns_per_op([&]() {
-            (void)fft_2d(RowMatRef<c64>(in64.as_ref(), dim, dim),
-                         FftDirection::Forward, FftNormalization::Backward,
-                         MutRowMatRef<c64>(out64.as_mut_ref(), dim, dim), scratch);
+            keel::discard(fft_2d(RowMatRef<c64>(in64.as_ref(), dim, dim),
+                                 FftDirection::Forward, FftNormalization::Backward,
+                                 MutRowMatRef<c64>(out64.as_mut_ref(), dim, dim), scratch));
             g_sink += out64[0].re;
         }) / 1e3;
 
@@ -349,7 +349,7 @@ void run_2d_and_batch_suite() {
         }) / 1e3;
 
         char label[64];
-        (void)keel::format_buf(label, sizeof(label), "2D %zux%zu C2C f64", dim, dim);
+        keel::discard(keel::format_buf(label, sizeof(label), "2D %zux%zu C2C f64", dim, dim));
         keel::print("%-26s | %11.2f | %11.2f | %7.2fx\n", label, k2d, pf2d, k2d / pf2d);
 
         const usize h = dim / 2 + 1;
@@ -358,9 +358,9 @@ void run_2d_and_batch_suite() {
         fill_f64(rin);
 
         const f64 kr2d = bench_ns_per_op([&]() {
-            (void)rfft_2d(RowMatRef<f64>(rin.as_ref(), dim, dim),
-                          FftNormalization::Backward,
-                          MutRowMatRef<c64>(rout.as_mut_ref(), dim, h), scratch);
+            keel::discard(rfft_2d(RowMatRef<f64>(rin.as_ref(), dim, dim),
+                                  FftNormalization::Backward,
+                                  MutRowMatRef<c64>(rout.as_mut_ref(), dim, h), scratch));
             g_sink += rout[0].re;
         }) / 1e3;
 
@@ -373,7 +373,7 @@ void run_2d_and_batch_suite() {
             g_sink += rout[0].re;
         }) / 1e3;
 
-        (void)keel::format_buf(label, sizeof(label), "2D %zux%zu RFFT f64", dim, dim);
+        keel::discard(keel::format_buf(label, sizeof(label), "2D %zux%zu RFFT f64", dim, dim));
         keel::print("%-26s | %11.2f | %11.2f | %7.2fx\n", label, kr2d, pfr2d, kr2d / pfr2d);
     }
 }

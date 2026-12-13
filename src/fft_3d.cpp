@@ -100,10 +100,10 @@ template <typename T>
         } else {
             for (usize r = r_beg; r < r_end; ++r) {
                 const usize off = r * m2;
-                (void)p_m2->exec(ArrayRef<Complex<T>>(src_ptr + off, m2),
-                                 dir, norm,
-                                 MutArrayRef<Complex<T>>(dst.data() + off, m2),
-                                 w_arena);
+                keel::discard(p_m2->exec(ArrayRef<Complex<T>>(src_ptr + off, m2),
+                                         dir, norm,
+                                         MutArrayRef<Complex<T>>(dst.data() + off, m2),
+                                         w_arena));
             }
         }
 
@@ -119,7 +119,7 @@ template <typename T>
                 split_range(m0, tid, actual_nt, s_beg, s_end);
                 for (usize s = s_beg; s < s_end; ++s) {
                     MutArrayRef<Complex<T>> col_slice(dst.data() + s * m1, m1);
-                    (void)p_m1->exec_inplace(col_slice, dir, norm, w_arena);
+                    keel::discard(p_m1->exec_inplace(col_slice, dir, norm, w_arena));
                 }
             } else {
                 const usize bw1 = choose_panel_width<T>(m1, m0 * m2, actual_nt);
@@ -136,7 +136,7 @@ template <typename T>
                     detail::transpose_complex(slab_ptr + c0, m2, panel, p1_ld, m1, bw);
                     for (usize b = 0; b < bw; ++b) {
                         MutArrayRef<Complex<T>> col_slice(panel + b * p1_ld, m1);
-                        (void)p_m1->exec_inplace(col_slice, dir, norm, w_arena);
+                        keel::discard(p_m1->exec_inplace(col_slice, dir, norm, w_arena));
                     }
                     detail::transpose_complex(panel, p1_ld, slab_ptr + c0, m2, bw, m1);
                 }
@@ -158,7 +158,7 @@ template <typename T>
                 detail::transpose_complex(dst.data() + c0, slab_elems, panel, p0_ld, m0, bw);
                 for (usize b = 0; b < bw; ++b) {
                     MutArrayRef<Complex<T>> col_slice(panel + b * p0_ld, m0);
-                    (void)p_m0->exec_inplace(col_slice, dir, norm, w_arena);
+                    keel::discard(p_m0->exec_inplace(col_slice, dir, norm, w_arena));
                 }
                 detail::transpose_complex(panel, p0_ld, dst.data() + c0, slab_elems, bw, m0);
             }
@@ -240,10 +240,10 @@ template <typename T>
         usize r_beg = 0, r_end = 0;
         split_range(rows_m2, tid, actual_nt, r_beg, r_end);
         for (usize r = r_beg; r < r_end; ++r) {
-            (void)p_m2->exec_rfft(ArrayRef<T>(src.data() + r * m2, m2),
-                                  norm,
-                                  MutArrayRef<Complex<T>>(work_ptr + r * h2, h2),
-                                  w_arena);
+            keel::discard(p_m2->exec_rfft(ArrayRef<T>(src.data() + r * m2, m2),
+                                          norm,
+                                          MutArrayRef<Complex<T>>(work_ptr + r * h2, h2),
+                                          w_arena));
         }
 
         if (actual_nt > 1u) {
@@ -258,10 +258,10 @@ template <typename T>
                 usize s_beg = 0, s_end = 0;
                 split_range(m0, tid, actual_nt, s_beg, s_end);
                 for (usize s = s_beg; s < s_end; ++s) {
-                    (void)p_m1->exec(ArrayRef<Complex<T>>(work_ptr + s * m1, m1),
-                                     FftDirection::Forward, norm,
-                                     MutArrayRef<Complex<T>>(dst2 + s * m1, m1),
-                                     w_arena);
+                    keel::discard(p_m1->exec(ArrayRef<Complex<T>>(work_ptr + s * m1, m1),
+                                             FftDirection::Forward, norm,
+                                             MutArrayRef<Complex<T>>(dst2 + s * m1, m1),
+                                             w_arena));
                 }
             } else {
                 const usize bw1 = choose_panel_width<T>(m1, m0 * h2, actual_nt);
@@ -279,7 +279,7 @@ template <typename T>
                     detail::transpose_complex(s_in + c0, h2, panel, p1_ld, m1, bw);
                     for (usize b = 0; b < bw; ++b) {
                         MutArrayRef<Complex<T>> col_slice(panel + b * p1_ld, m1);
-                        (void)p_m1->exec_inplace(col_slice, FftDirection::Forward, norm, w_arena);
+                        keel::discard(p_m1->exec_inplace(col_slice, FftDirection::Forward, norm, w_arena));
                     }
                     detail::transpose_complex(panel, p1_ld, s_out + c0, h2, bw, m1);
                 }
@@ -293,9 +293,9 @@ template <typename T>
         if (m0 > 1) {
             if (slab_out == 1) {
                 if (tid == 0u) {
-                    (void)p_m0->exec(ArrayRef<Complex<T>>(work_ptr, m0),
-                                     FftDirection::Forward, norm,
-                                     half_dst, w_arena);
+                    keel::discard(p_m0->exec(ArrayRef<Complex<T>>(work_ptr, m0),
+                                             FftDirection::Forward, norm,
+                                             half_dst, w_arena));
                 }
             } else {
                 const usize bw0 = choose_panel_width<T>(m0, slab_out, actual_nt);
@@ -308,7 +308,7 @@ template <typename T>
                     detail::transpose_complex(work_ptr + c0, slab_out, panel, p0_ld, m0, bw);
                     for (usize b = 0; b < bw; ++b) {
                         MutArrayRef<Complex<T>> col_slice(panel + b * p0_ld, m0);
-                        (void)p_m0->exec_inplace(col_slice, FftDirection::Forward, norm, w_arena);
+                        keel::discard(p_m0->exec_inplace(col_slice, FftDirection::Forward, norm, w_arena));
                     }
                     detail::transpose_complex(panel, p0_ld, half_dst.data() + c0, slab_out, bw, m0);
                 }
@@ -394,8 +394,8 @@ template <typename T>
         if (m0 > 1) {
             if (slab_in == 1) {
                 if (tid == 0u) {
-                    (void)p_m0->exec(half_src, FftDirection::Inverse, norm,
-                                     MutArrayRef<Complex<T>>(buf_h, m0), w_arena);
+                    keel::discard(p_m0->exec(half_src, FftDirection::Inverse, norm,
+                                             MutArrayRef<Complex<T>>(buf_h, m0), w_arena));
                 }
             } else {
                 const usize bw0 = choose_panel_width<T>(m0, slab_in, actual_nt);
@@ -408,7 +408,7 @@ template <typename T>
                     detail::transpose_complex(cur_src + c0, slab_in, panel, p0_ld, m0, bw);
                     for (usize b = 0; b < bw; ++b) {
                         MutArrayRef<Complex<T>> col_slice(panel + b * p0_ld, m0);
-                        (void)p_m0->exec_inplace(col_slice, FftDirection::Inverse, norm, w_arena);
+                        keel::discard(p_m0->exec_inplace(col_slice, FftDirection::Inverse, norm, w_arena));
                     }
                     detail::transpose_complex(panel, p0_ld, buf_h + c0, slab_in, bw, m0);
                 }
@@ -425,10 +425,10 @@ template <typename T>
                 usize s_beg = 0, s_end = 0;
                 split_range(m0, tid, actual_nt, s_beg, s_end);
                 for (usize s = s_beg; s < s_end; ++s) {
-                    (void)p_m1->exec(ArrayRef<Complex<T>>(cur_src + s * m1, m1),
-                                     FftDirection::Inverse, norm,
-                                     MutArrayRef<Complex<T>>(buf_h + s * m1, m1),
-                                     w_arena);
+                    keel::discard(p_m1->exec(ArrayRef<Complex<T>>(cur_src + s * m1, m1),
+                                             FftDirection::Inverse, norm,
+                                             MutArrayRef<Complex<T>>(buf_h + s * m1, m1),
+                                             w_arena));
                 }
             } else {
                 const usize bw1 = choose_panel_width<T>(m1, m0 * h2, actual_nt);
@@ -446,7 +446,7 @@ template <typename T>
                     detail::transpose_complex(s_in + c0, h2, panel, p1_ld, m1, bw);
                     for (usize b = 0; b < bw; ++b) {
                         MutArrayRef<Complex<T>> col_slice(panel + b * p1_ld, m1);
-                        (void)p_m1->exec_inplace(col_slice, FftDirection::Inverse, norm, w_arena);
+                        keel::discard(p_m1->exec_inplace(col_slice, FftDirection::Inverse, norm, w_arena));
                     }
                     detail::transpose_complex(panel, p1_ld, s_out + c0, h2, bw, m1);
                 }
@@ -460,10 +460,10 @@ template <typename T>
         usize r_beg = 0, r_end = 0;
         split_range(rows_m2, tid, actual_nt, r_beg, r_end);
         for (usize r = r_beg; r < r_end; ++r) {
-            (void)p_m2->exec_irfft(ArrayRef<Complex<T>>(buf_h + r * h2, h2),
-                                   norm,
-                                   MutArrayRef<T>(dst.data() + r * m2, m2),
-                                   w_arena);
+            keel::discard(p_m2->exec_irfft(ArrayRef<Complex<T>>(buf_h + r * h2, h2),
+                                           norm,
+                                           MutArrayRef<T>(dst.data() + r * m2, m2),
+                                           w_arena));
         }
     };
 

@@ -538,7 +538,7 @@ void test_plans_arena_and_zero_exec_allocations() {
     }
 
     // Warm up thread-local scratch arena once, then verify ZERO heap allocations across repeated plan executions!
-    (void)get_scratch();
+    keel::discard(get_scratch());
 
     Allocator* prev_default = default_allocator();
     CountingCtx count_ctx{.upstream = prev_default, .alloc_calls = 0};
@@ -627,7 +627,7 @@ void test_strided_nd_batches() {
                 TEST_CHECK(fft_batch_real(rtensor64, layout, batch_real_out64).is_ok());
 
                 // Verify every fiber against 1D fft_1d / fft_1d_real
-                const usize use_len = (axis_len < target_n) ? axis_len : target_n;
+                [[maybe_unused]] const usize use_len = (axis_len < target_n) ? axis_len : target_n;
                 Array<c64> slice_in(axis_len);
                 Array<c64> slice_exp(target_n);
                 Array<c64> slice_got(target_n);
@@ -643,7 +643,6 @@ void test_strided_nd_batches() {
                             slice_in[k] = tensor64[in_base + k * layout.elem_stride];
                             rslice_in[k] = rtensor64[in_base + k * layout.elem_stride];
                         }
-                        (void)use_len;
                         TEST_CHECK(fft_1d(slice_in, slice_exp).is_ok());
                         TEST_CHECK(fft_1d_real(rslice_in, rslice_exp).is_ok());
 
@@ -1003,7 +1002,7 @@ void test_rt_arena_scratch_and_lru_cache() {
         // Pre-touch arena so pages are committed before entering simulated RT callback
         {
             ArenaTemp warm = rt_scratch.begin_temp();
-            (void)warm.alloc_slice<u8>(plan.scratch_bytes(), 64);
+            keel::discard(warm.alloc_slice<u8>(plan.scratch_bytes(), 64));
         }
 
         Array<c64> cin(n), cout(n);
@@ -1218,7 +1217,7 @@ void test_radix7_six_step_and_multithreading() {
             Arena rt_scratch(p64.scratch_bytes());
             {
                 ArenaTemp warm = rt_scratch.begin_temp();
-                (void)warm.alloc_slice<u8>(p64.scratch_bytes(), 64);
+                keel::discard(warm.alloc_slice<u8>(p64.scratch_bytes(), 64));
             }
             Allocator* prev_default = default_allocator();
             CountingCtx count_ctx{.upstream = prev_default, .alloc_calls = 0};
@@ -1477,7 +1476,7 @@ void test_3d_fft_plans_and_high_level() {
             Arena rt_scratch(p64.scratch_bytes() + 1024);
             {
                 ArenaTemp warm = rt_scratch.begin_temp();
-                (void)warm.alloc_slice<u8>(p64.scratch_bytes(), 64);
+                keel::discard(warm.alloc_slice<u8>(p64.scratch_bytes(), 64));
             }
 
             if (ord == FftStorageOrder::ColMajor) {
@@ -1632,7 +1631,7 @@ void test_dct_plans_and_high_level() {
             Arena rt_scratch(p64.scratch_bytes() + 512);
             {
                 ArenaTemp warm = rt_scratch.begin_temp();
-                (void)warm.alloc_slice<u8>(p64.scratch_bytes(), 64);
+                keel::discard(warm.alloc_slice<u8>(p64.scratch_bytes(), 64));
             }
 
             Allocator* prev_default = default_allocator();
@@ -1741,7 +1740,7 @@ void test_transpose_2d_and_inplace() {
             Arena rt_scratch((sb > 0) ? (sb + 256) : 256);
             if (sb > 0) {
                 ArenaTemp warm = rt_scratch.begin_temp();
-                (void)warm.alloc_slice<u8>(sb, 64);
+                keel::discard(warm.alloc_slice<u8>(sb, 64));
             }
 
             Array<f64> ip64 = f64_in.clone();

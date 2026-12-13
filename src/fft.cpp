@@ -1715,8 +1715,8 @@ struct FftPlan1DT<T>::Impl {
                     const usize i = idx % layout.inner_count;
                     const Complex<T>* sp = src_base + o * layout.outer_src_step + i * layout.inner_step;
                     T* dp = dst.data() + o * layout.outer_dst_step + i * layout.inner_step;
-                    (void)exec_irfft_core(ArrayRef<Complex<T>>(sp, half_bins), MutArrayRef<T>(dp, n),
-                                          norm, &w_scratch.arena(), false);
+                    keel::discard(exec_irfft_core(ArrayRef<Complex<T>>(sp, half_bins), MutArrayRef<T>(dp, n),
+                                                  norm, &w_scratch.arena(), false));
                 }
             });
             return Error::ok();
@@ -1744,7 +1744,7 @@ struct FftPlan1DT<T>::Impl {
                         s_half[half_bins - 1] = Complex<T>(s_half[half_bins - 1].re, T(0));
                     }
                 }
-                (void)exec_irfft_core(s_half, s_out, norm, &w_arena, false);
+                keel::discard(exec_irfft_core(s_half, s_out, norm, &w_arena, false));
                 for (usize k = 0; k < n; ++k) {
                     dp[k * dst_stride] = s_out[k];
                 }
@@ -1872,10 +1872,10 @@ template <typename T>
         split_range(outer_n, tid, actual_nt, r_beg, r_end);
         for (usize r = r_beg; r < r_end; ++r) {
             const usize off = r * contig_n;
-            (void)p_contig->exec(ArrayRef<Complex<T>>(src_ptr + off, contig_n),
-                                 dir, norm,
-                                 MutArrayRef<Complex<T>>(dst.data() + off, contig_n),
-                                 w_arena);
+            keel::discard(p_contig->exec(ArrayRef<Complex<T>>(src_ptr + off, contig_n),
+                                         dir, norm,
+                                         MutArrayRef<Complex<T>>(dst.data() + off, contig_n),
+                                         w_arena));
         }
 
         if (actual_nt > 1u) {
@@ -1896,7 +1896,7 @@ template <typename T>
                 detail::transpose_complex(dst.data() + c0, contig_n, slab.data(), p_ld, outer_n, bw);
                 for (usize b = 0; b < bw; ++b) {
                     MutArrayRef<Complex<T>> col_slice(slab.data() + b * p_ld, outer_n);
-                    (void)p_outer->exec_inplace(col_slice, dir, norm, w_arena);
+                    keel::discard(p_outer->exec_inplace(col_slice, dir, norm, w_arena));
                 }
                 detail::transpose_complex(slab.data(), p_ld, dst.data() + c0, contig_n, bw, outer_n);
             }
@@ -1970,10 +1970,10 @@ template <typename T>
         usize r_beg = 0, r_end = 0;
         split_range(outer_n, tid, actual_nt, r_beg, r_end);
         for (usize r = r_beg; r < r_end; ++r) {
-            (void)p_contig->exec_rfft(ArrayRef<T>(src.data() + r * contig_n, contig_n),
-                                      norm,
-                                      MutArrayRef<Complex<T>>(pass1_dst.data() + r * half_contig, half_contig),
-                                      w_arena);
+            keel::discard(p_contig->exec_rfft(ArrayRef<T>(src.data() + r * contig_n, contig_n),
+                                              norm,
+                                              MutArrayRef<Complex<T>>(pass1_dst.data() + r * half_contig, half_contig),
+                                              w_arena));
         }
 
         if (actual_nt > 1u) {
@@ -1994,7 +1994,7 @@ template <typename T>
                 detail::transpose_complex(pass1_dst.data() + c0, half_contig, slab.data(), p_ld, outer_n, bw);
                 for (usize b = 0; b < bw; ++b) {
                     MutArrayRef<Complex<T>> col_slice(slab.data() + b * p_ld, outer_n);
-                    (void)p_outer->exec_inplace(col_slice, FftDirection::Forward, norm, w_arena);
+                    keel::discard(p_outer->exec_inplace(col_slice, FftDirection::Forward, norm, w_arena));
                 }
                 detail::transpose_complex(slab.data(), p_ld, half_dst.data() + c0, half_contig, bw, outer_n);
             }
@@ -2076,7 +2076,7 @@ template <typename T>
                 detail::transpose_complex(half_src.data() + c0, half_contig, slab.data(), p_ld, outer_n, bw);
                 for (usize b = 0; b < bw; ++b) {
                     MutArrayRef<Complex<T>> col_slice(slab.data() + b * p_ld, outer_n);
-                    (void)p_outer->exec_inplace(col_slice, FftDirection::Inverse, norm, w_arena);
+                    keel::discard(p_outer->exec_inplace(col_slice, FftDirection::Inverse, norm, w_arena));
                 }
                 detail::transpose_complex(slab.data(), p_ld, buf_h.data() + c0, half_contig, bw, outer_n);
             }
@@ -2090,10 +2090,10 @@ template <typename T>
         usize r_beg = 0, r_end = 0;
         split_range(outer_n, tid, actual_nt, r_beg, r_end);
         for (usize r = r_beg; r < r_end; ++r) {
-            (void)p_contig->exec_irfft(ArrayRef<Complex<T>>(buf_h.data() + r * half_contig, half_contig),
-                                       norm,
-                                       MutArrayRef<T>(dst.data() + r * contig_n, contig_n),
-                                       w_arena);
+            keel::discard(p_contig->exec_irfft(ArrayRef<Complex<T>>(buf_h.data() + r * half_contig, half_contig),
+                                               norm,
+                                               MutArrayRef<T>(dst.data() + r * contig_n, contig_n),
+                                               w_arena));
         }
     };
 
@@ -2948,10 +2948,7 @@ u32 effective_fft_threads(usize work_units, usize min_units_per_thread,
     }
     return (avail > 1u) ? avail : 1u;
 #else
-    (void)work_units;
-    (void)min_units_per_thread;
-    (void)allow_threads;
-    (void)max_cap;
+    keel::unused(work_units, min_units_per_thread, allow_threads, max_cap);
     return 1u;
 #endif
 }
