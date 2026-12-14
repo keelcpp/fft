@@ -1806,6 +1806,63 @@ template <typename T>
     return Error::ok();
 }
 
+// Enforce 2-D conjugate (Hermitian) symmetry Xh(r, c) = conj(Xh((M-r)%M, (N-c)%N))
+// on a column-major in_rows x in_cols spectrum resized to out_rows x out_cols.
+template <typename T>
+    requires(IsSame<T, f32> || IsSame<T, f64>)
+[[nodiscard]] constexpr Error enforce_hermitian_2d_col_major(
+    ArrayRef<Complex<T>> src,
+    usize in_rows,
+    usize in_cols,
+    usize out_rows,
+    usize out_cols,
+    MutArrayRef<Complex<T>> dst) noexcept {
+    const usize in_total = detail::sat_mul(in_rows, in_cols);
+    const usize out_total = detail::sat_mul(out_rows, out_cols);
+    if (src.size() < in_total || dst.size() < out_total) {
+        return ErrorCode::InvalidArgument;
+    }
+    if (out_total == 0u) {
+        return Error::ok();
+    }
+    const Complex<T>* sp = src.data();
+    Complex<T>* dp = dst.data();
+    const usize copy_r = keel::min(in_rows, out_rows);
+    const usize copy_c = keel::min(in_cols, out_cols);
+    for (usize c = 0u; c < copy_c; ++c) {
+        const Complex<T>* scol = sp + c * in_rows;
+        Complex<T>* dcol = dp + c * out_rows;
+        for (usize r = 0u; r < copy_r; ++r) dcol[r] = scol[r];
+        for (usize r = copy_r; r < out_rows; ++r) dcol[r] = Complex<T>{};
+    }
+    for (usize c = copy_c; c < out_cols; ++c) {
+        Complex<T>* dcol = dp + c * out_rows;
+        for (usize r = 0u; r < out_rows; ++r) dcol[r] = Complex<T>{};
+    }
+    auto symSelfCol = [out_rows](Complex<T>* col) noexcept {
+        col[0] = Complex<T>(col[0].real(), T(0));
+        for (usize r = 1u; r <= (out_rows - 1u) / 2u; ++r) {
+            col[out_rows - r] = keel::conj(col[r]);
+        }
+        if (out_rows >= 2u && (out_rows & 1u) == 0u) {
+            col[out_rows / 2u] = Complex<T>(col[out_rows / 2u].real(), T(0));
+        }
+    };
+    symSelfCol(dp);
+    if (out_cols >= 2u && (out_cols & 1u) == 0u) {
+        symSelfCol(dp + (out_cols / 2u) * out_rows);
+    }
+    for (usize c = 1u; c <= (out_cols - 1u) / 2u; ++c) {
+        const Complex<T>* pos = dp + c * out_rows;
+        Complex<T>* neg = dp + (out_cols - c) * out_rows;
+        neg[0] = keel::conj(pos[0]);
+        for (usize r = 1u; r < out_rows; ++r) {
+            neg[out_rows - r] = keel::conj(pos[r]);
+        }
+    }
+    return Error::ok();
+}
+
 // Cyclic half-spectrum shift (`fftshift` when `inverse == false`, `ifftshift` when `inverse == true`)
 // along a single 0-based `axis` (`0`, `1`, or `2`) of a column-major `rows x cols x pages` 3-D volume.
 template <typename T>
