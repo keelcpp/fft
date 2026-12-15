@@ -106,6 +106,9 @@ target_include_directories(keel_fft
 
 if(MSVC)
     target_compile_options(keel_fft PRIVATE /bigobj)
+    if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64|X64")
+        target_compile_options(keel_fft PRIVATE /arch:AVX2 /fp:contract)
+    endif()
     if(KEEL_FFT_NO_EXCEPTIONS_RTTI)
         string(REGEX REPLACE "/EH[a-z]+" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
         string(REGEX REPLACE "/GR" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
