@@ -2,10 +2,9 @@
 
 #include "keel/atomic.h"
 #include "keel/lru_cache.h"
+#include "keel/memory_diag.h"
 #include "keel/sysinfo.h"
 #include "keel/thread_pool.h"
-
-#include <new>
 
 namespace keel::fft {
 
@@ -51,7 +50,7 @@ template <typename T>
 #endif
 
 // ============================================================================
-// Dedicated System Allocator for Bounded Thread-Local Plan Cache
+// Dedicated Tagged Allocator for Bounded Thread-Local Plan Cache
 // ============================================================================
 
 constexpr usize kCacheHeaderBytes = 64;
@@ -60,26 +59,20 @@ constexpr usize kPlanLruCapacity = 24;
 void* cache_sys_alloc(void* /*ctx*/, usize size, usize align) noexcept {
     if (size == 0) return nullptr;
     const usize actual_align = (align < kCacheHeaderBytes) ? kCacheHeaderBytes : align;
-    return ::operator new(size, std::align_val_t{actual_align}, std::nothrow);
+    MemoryTagScope tag("keel::fft/PlanCache");
+    return system_allocator()->try_alloc_bytes(size, actual_align);
 }
 
-void cache_sys_free(void* /*ctx*/, void* ptr, usize /*size*/, usize align) noexcept {
+void cache_sys_free(void* /*ctx*/, void* ptr, usize size, usize align) noexcept {
     if (!ptr) return;
     const usize actual_align = (align < kCacheHeaderBytes) ? kCacheHeaderBytes : align;
-    ::operator delete(ptr, std::align_val_t{actual_align});
+    system_allocator()->free_bytes(ptr, size, actual_align);
 }
 
-void* cache_sys_realloc(void* ctx, void* ptr, usize old_size, usize new_size, usize align) noexcept {
-    if (!ptr) return cache_sys_alloc(ctx, new_size, align);
-    if (new_size == 0) {
-        cache_sys_free(ctx, ptr, old_size, align);
-        return nullptr;
-    }
-    void* next = cache_sys_alloc(ctx, new_size, align);
-    if (!next) return nullptr;
-    mem_copy(next, ptr, (old_size < new_size) ? old_size : new_size);
-    cache_sys_free(ctx, ptr, old_size, align);
-    return next;
+void* cache_sys_realloc(void* /*ctx*/, void* ptr, usize old_size, usize new_size, usize align) noexcept {
+    const usize actual_align = (align < kCacheHeaderBytes) ? kCacheHeaderBytes : align;
+    MemoryTagScope tag("keel::fft/PlanCache");
+    return system_allocator()->try_realloc_bytes(ptr, old_size, new_size, actual_align);
 }
 
 Allocator g_cache_allocator{cache_sys_alloc, cache_sys_realloc, cache_sys_free, nullptr};
@@ -1778,7 +1771,7 @@ template <typename T>
         return ErrorCode::InvalidArgument;
     }
     if (n > kMaxCachedFftLen) {
-        KEEL_TRY_ASSIGN(FftPlan1DT<T> tmp, FftPlan1DT<T>::create(n, &g_cache_allocator));
+        KEEL_TRY_ASSIGN(FftPlan1DT<T> tmp, FftPlan1DT<T>::create(n, nullptr));
         PlanHolder<T> h{};
         h.owned = keel::move(tmp);
         h.ptr = &h.owned;

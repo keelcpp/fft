@@ -5,6 +5,7 @@
 #include "keel/format.h"
 #include "keel/fs.h"
 #include "keel/math.h"
+#include "keel/memory_diag.h"
 #include "keel/string.h"
 
 using namespace keel;
@@ -2052,6 +2053,38 @@ void test_nd_transforms_and_resizing() {
     }
 }
 
+void test_memory_diagnostics_integration() {
+    // Thread-local plan cache is routed through keel::system_allocator() under `keel::fft/PlanCache` tag,
+    // so cold plan creation attributes cleanly without triggering false leaks in LeakCheckScope,
+    // while warm FftPlan1D execution with a pre-warmed Arena produces 0 NoAllocScope violations.
+    Array<c64> x(97u, c64(1.0, -0.5)), y(97u);
+    Array<f64> dx(384u, 0.25), dy(384u);
+    {
+        LeakCheckScope leaks(false);
+        TEST_CHECK(fft_1d(x.as_ref(), y.as_mut_ref()).is_ok());
+        TEST_CHECK(dct_1d(dx.as_ref(), dy.as_mut_ref(), DctKind::Type2).is_ok());
+        TEST_CHECK(leaks.check() == 0u);
+    }
+    const MemoryTagStats cache_stats = memory_tag_stats("keel::fft/PlanCache");
+    TEST_CHECK(cache_stats.live_bytes > 0ULL);
+
+    Arena rt_arena(256u * 1024u);
+    void* warm = rt_arena.alloc(128u * 1024u, 64u);
+    TEST_CHECK(warm != nullptr);
+    rt_arena.reset();
+
+    auto plan_res = FftPlan1D::create(256u, rt_arena.allocator());
+    TEST_CHECK(plan_res.is_ok());
+    FftPlan1D plan = keel::move(*plan_res);
+    Array<c64> rt_in(256u, c64(0.5, 0.25)), rt_out(256u);
+    {
+        NoAllocScope rt_guard;
+        TEST_CHECK(plan.exec(rt_in.as_ref(), FftDirection::Forward, FftNormalization::None,
+                             rt_out.as_mut_ref(), rt_arena).is_ok());
+        TEST_CHECK(rt_guard.violations() == 0u);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2077,6 +2110,7 @@ int main(int argc, char** argv) {
     test_transpose_2d_and_inplace();
     test_hermitian_and_3d_shifts();
     test_nd_transforms_and_resizing();
+    test_memory_diagnostics_integration();
 
     if (g_tests_failed != 0) {
         keel::eprintln("{} test check(s) FAILED ({} passed)", g_tests_failed, g_tests_passed);
