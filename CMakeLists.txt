@@ -38,8 +38,10 @@ if(KEEL_FFT_WITH_HIGHWAY)
         set(HWY_ENABLE_EXAMPLES OFF CACHE BOOL "" FORCE)
         set(HWY_ENABLE_INSTALL ON CACHE BOOL "" FORCE)
         set(HWY_ENABLE_CONTRIB OFF CACHE BOOL "" FORCE)
-        set(_keel_fft_saved_warn_deprecated "${CMAKE_WARN_DEPRECATED}")
-        set(CMAKE_WARN_DEPRECATED OFF CACHE BOOL "" FORCE)
+        if(NOT POLICY CMP0218)
+            set(_keel_fft_saved_warn_deprecated "${CMAKE_WARN_DEPRECATED}")
+            set(CMAKE_WARN_DEPRECATED OFF CACHE BOOL "" FORCE)
+        endif()
         FetchContent_Declare(
             highway
             GIT_REPOSITORY https://github.com/google/highway.git
@@ -47,7 +49,7 @@ if(KEEL_FFT_WITH_HIGHWAY)
             GIT_SHALLOW    TRUE
         )
         FetchContent_MakeAvailable(highway)
-        if(DEFINED _keel_fft_saved_warn_deprecated AND NOT "${_keel_fft_saved_warn_deprecated}" STREQUAL "")
+        if(NOT POLICY CMP0218 AND DEFINED _keel_fft_saved_warn_deprecated AND NOT "${_keel_fft_saved_warn_deprecated}" STREQUAL "")
             set(CMAKE_WARN_DEPRECATED "${_keel_fft_saved_warn_deprecated}" CACHE BOOL "" FORCE)
         endif()
     endif()
